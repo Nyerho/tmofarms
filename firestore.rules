@@ -1,0 +1,37 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function profilePath(uid) { return /databases/$(database)/documents/users/$(uid); }
+    function isAdmin() {
+      return signedIn() && exists(profilePath(request.auth.uid)) && get(profilePath(request.auth.uid)).data.role == 'Admin';
+    }
+    function isFarmMember() {
+      return signedIn() && exists(profilePath(request.auth.uid))
+        && get(profilePath(request.auth.uid)).data.role in ['Admin', 'Worker'];
+    }
+
+    match /users/{userId} {
+      allow read: if signedIn() && (request.auth.uid == userId || isAdmin());
+      // Create the first Admin profile from the Firebase Console; users cannot grant themselves roles.
+      allow write: if isAdmin();
+    }
+    match /expenses/{expenseId} {
+      allow read, create, update: if isFarmMember();
+      allow delete: if isAdmin();
+    }
+    match /inventory/{itemId} {
+      allow read: if isFarmMember();
+      allow create, update: if isFarmMember() && request.resource.data.currentStock >= 0;
+      allow delete: if isAdmin();
+    }
+    match /batches/{batchId} {
+      allow read, create, update: if isFarmMember();
+      allow delete: if isAdmin();
+    }
+    match /usage/{usageId} {
+      allow read, create, update: if isFarmMember();
+      allow delete: if isAdmin();
+    }
+  }
+}

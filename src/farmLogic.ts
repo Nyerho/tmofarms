@@ -1,0 +1,18 @@
+import type { Expense, InventoryItem } from './data';
+
+export const calculateExpenseTotal = (quantity: number, pricePerUnit: number) => Number(quantity) * Number(pricePerUnit);
+export const inventoryIdFor = (name: string) => `item-${name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'new'}`;
+
+export function applyExpenseToInventory(items: InventoryItem[], expense: Expense): InventoryItem[] {
+  const found = items.find((item) => item.productName.trim().toLowerCase() === expense.productName.trim().toLowerCase());
+  if (found) return items.map((item) => item.id === found.id ? { ...item, currentStock: item.currentStock + expense.quantity, lastUpdated: expense.date } : item);
+  return [{ id: inventoryIdFor(expense.productName), productName: expense.productName, category: expense.category, currentStock: expense.quantity, unit: expense.unit, lowStockLevel: Math.max(1, Math.ceil(expense.quantity * 0.2)), lastUpdated: expense.date }, ...items];
+}
+
+export function applyUsageToInventory(items: InventoryItem[], inventoryId: string, quantity: number, date: string): InventoryItem[] {
+  const item = items.find((row) => row.id === inventoryId);
+  if (!item) throw new Error('This inventory item no longer exists.');
+  if (!Number.isFinite(quantity) || quantity <= 0) throw new Error('Usage quantity must be greater than zero.');
+  if (quantity > item.currentStock) throw new Error(`Only ${item.currentStock} ${item.unit} available in stock.`);
+  return items.map((row) => row.id === inventoryId ? { ...row, currentStock: row.currentStock - quantity, lastUpdated: date } : row);
+}

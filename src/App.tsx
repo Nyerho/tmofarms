@@ -1,0 +1,367 @@
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import {
+  Activity, AlertTriangle, ArrowDownRight, ArrowUpRight, Bell, CalendarDays, Camera, Check, ChevronDown,
+  ChevronLeft, ChevronRight, CircleHelp, ClipboardList, Cloud, Download, Egg, FileSpreadsheet, FileText,
+  Filter, FolderOpen, LayoutDashboard, Leaf, LogOut, Menu, MoreHorizontal, Package, Plus, Search, Settings,
+  ShieldCheck, ShoppingCart, Sprout, TrendingUp, Upload, UserRound, Users, Wallet, Wheat, X, ChartNoAxesColumn,
+} from 'lucide-react';
+import { Bar, BarChart, CartesianGrid, Cell, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import {
+  CATEGORIES, UNITS, dateLabel, daysAgo, demoSnapshot, money, newId, shortDate, todayISO,
+  type Batch, type BatchStatus, type BatchType, type Expense, type ExpenseCategory, type FarmSnapshot, type FarmUser,
+  type InventoryItem, type Unit, type Usage,
+} from './data';
+import {
+  addCloudStock, createCloudBatch, createCloudExpense, createCloudUsage, deleteCloudExpense,
+  firebaseReady, loadCloudSnapshot, loginWithFirebase, logoutFirebase, subscribeAuth, updateCloudExpense,
+} from './firebase';
+import { applyExpenseToInventory, applyUsageToInventory, calculateExpenseTotal, inventoryIdFor } from './farmLogic';
+import './styles.css';
+
+type Page = 'Dashboard' | 'Expenses' | 'Inventory' | 'Batches' | 'Reports' | 'Settings';
+type ModalName = 'expense' | 'usage' | 'batch' | 'stock' | 'edit' | 'delete' | null;
+const NAV: { name: Page; icon: typeof LayoutDashboard }[] = [
+  { name: 'Dashboard', icon: LayoutDashboard }, { name: 'Expenses', icon: ClipboardList },
+  { name: 'Inventory', icon: Package }, { name: 'Batches', icon: Egg },
+  { name: 'Reports', icon: ChartNoAxesColumn }, { name: 'Settings', icon: Settings },
+];
+const COLORS = ['#22c55e', '#facc15', '#77aa8a', '#f59e0b', '#6d8b7f', '#b5c9bd'];
+const CATEGORY_SWATCH: Record<string, string> = { Feed: '#22c55e', 'Drugs/Vaccines': '#facc15', 'Day-Old Chicks': '#70a88a', Equipment: '#89a2ae', Labour: '#d19a67', Others: '#9d9bb1' };
+const norm = (s: string) => s.trim().toLowerCase();
+const safeSum = (list: Expense[]) => list.reduce((sum, row) => sum + Number(row.total || 0), 0);
+const isSameMonth = (date: string) => date?.slice(0, 7) === todayISO().slice(0, 7);
+const todayExpenses = (expenses: Expense[]) => expenses.filter((x) => x.date === todayISO());
+const sevenDayChart = (expenses: Expense[]) => Array.from({ length: 7 }, (_, i) => {
+  const date = daysAgo(6 - i);
+  return { day: dateLabel(date), amount: expenses.filter((row) => row.date === date).reduce((total, row) => total + row.total, 0) };
+});
+const categorySummary = (expenses: Expense[]) => CATEGORIES.map((category) => ({ category, amount: expenses.filter((item) => item.category === category).reduce((sum, item) => sum + item.total, 0) })).filter((row) => row.amount > 0);
+const emptySnapshot = (): FarmSnapshot => demoSnapshot();
+const DEMO_OWNER: FarmUser = { email: 'owner@tmofarms.com', name: 'Adam', role: 'Admin', uid: 'demo-owner' };
+
+function App() {
+  const [data, setData] = useState<FarmSnapshot>(() => {
+    try { const saved = localStorage.getItem('tmo-farms-v1'); return saved ? JSON.parse(saved) as FarmSnapshot : emptySnapshot(); }
+    catch { return emptySnapshot(); }
+  });
+  const [page, setPage] = useState<Page>('Dashboard');
+  const [user, setUser] = useState<FarmUser | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [loginError, setLoginError] = useState('');
+  const [loginEmail, setLoginEmail] = useState('owner@tmofarms.com');
+  const [loginPass, setLoginPass] = useState('farm2025');
+  const [modal, setModal] = useState<ModalName>(null);
+  const [form, setForm] = useState<Record<string, string>>({});
+  const [pickedFile, setPickedFile] = useState<File | null>(null);
+  const [ocrBusy, setOcrBusy] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [toast, setToast] = useState('');
+  const [search, setSearch] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('All categories');
+  const [batchFilter, setBatchFilter] = useState('All batches');
+  const [startFilter, setStartFilter] = useState('');
+  const [endFilter, setEndFilter] = useState('');
+  const [reportPeriod, setReportPeriod] = useState('Monthly');
+  const [selectedBatch, setSelectedBatch] = useState('');
+  const [mobileMenu, setMobileMenu] = useState(false);
+  const [receiptPreview, setReceiptPreview] = useState('');
+
+  useEffect(() => {
+    if (!firebaseReady) return;
+    return subscribeAuth((nextUser) => setUser(nextUser));
+  }, []);
+  useEffect(() => {
+    if (!firebaseReady) return;
+    if (!user?.uid) return;
+    loadCloudSnapshot().then((cloud) => {
+      if (cloud.expenses.length || cloud.inventory.length || cloud.batches.length || cloud.usage.length) setData(cloud);
+    }).catch(() => notify('Firebase is connected, but farm records could not be loaded. Check Firestore rules.'));
+  }, [user?.uid]);
+  useEffect(() => { localStorage.setItem('tmo-farms-v1', JSON.stringify(data)); }, [data]);
+  useEffect(() => {
+    if (!toast) return;
+    const timeout = window.setTimeout(() => setToast(''), 3200);
+    return () => window.clearTimeout(timeout);
+  }, [toast]);
+  useEffect(() => () => { if (receiptPreview.startsWith('blob:')) URL.revokeObjectURL(receiptPreview); }, [receiptPreview]);
+  const isAdmin = user?.role === 'Admin';
+  const totalMonth = useMemo(() => safeSum(data.expenses.filter((row) => isSameMonth(row.date))), [data.expenses]);
+  const totalToday = useMemo(() => safeSum(todayExpenses(data.expenses)), [data.expenses]);
+  const feedStock = useMemo(() => data.inventory.filter((item) => item.category === 'Feed').reduce((sum, item) => sum + item.currentStock, 0), [data.inventory]);
+  const activeBatches = useMemo(() => data.batches.filter((batch) => batch.status === 'Active').length, [data.batches]);
+  const lowStock = useMemo(() => data.inventory.filter((item) => item.currentStock <= item.lowStockLevel), [data.inventory]);
+  const batchesForSelect = data.batches;
+  const filteredExpenses = useMemo(() => data.expenses.filter((row) => {
+    const batchId = selectedBatch || (batchFilter === 'All batches' ? '' : batchFilter);
+    return (!search || `${row.productName} ${row.supplier}`.toLowerCase().includes(search.toLowerCase()))
+      && (categoryFilter === 'All categories' || row.category === categoryFilter)
+      && (!batchId || row.batchId === batchId)
+      && (!startFilter || row.date >= startFilter)
+      && (!endFilter || row.date <= endFilter);
+  }).sort((a, b) => b.date.localeCompare(a.date)), [data.expenses, search, categoryFilter, batchFilter, startFilter, endFilter, selectedBatch]);
+  const openModal = (next: ModalName, record?: Expense | InventoryItem) => {
+    setPickedFile(null); setReceiptPreview('');
+    if (next === 'expense') setForm({ productName: '', category: 'Feed', quantity: '1', unit: 'bags', price: '', total: '', supplier: '', date: todayISO(), batchId: data.batches[0]?.id ?? '', note: '', ocrText: '' });
+    if (next === 'usage') setForm({ inventoryId: data.inventory[0]?.id ?? '', quantityUsed: '1', batchId: data.batches[0]?.id ?? '', date: todayISO(), note: '' });
+    if (next === 'batch') setForm({ batchName: '', type: 'Broiler', totalChicks: '', startDate: todayISO(), status: 'Active', notes: '' });
+    if (next === 'stock') setForm({ inventoryId: (record as InventoryItem)?.id ?? data.inventory[0]?.id ?? '', quantity: '', productName: '', category: 'Feed', unit: 'bags', lowStockLevel: '5', createNew: 'false' });
+    if (next === 'edit' && record) setForm({ id: record.id, supplier: (record as Expense).supplier, date: (record as Expense).date, note: (record as Expense).note ?? '' });
+    if (next === 'delete' && record) setForm({ id: record.id });
+    setModal(next);
+  };
+  const closeModal = () => { setModal(null); setPickedFile(null); setReceiptPreview(''); };
+  const notify = (message: string) => setToast(message);
+  const setField = (key: string, value: string) => setForm((previous) => {
+    const next = { ...previous, [key]: value };
+    if (key === 'quantity' || key === 'price') next.total = String((Number(next.quantity) || 0) * (Number(next.price) || 0));
+    return next;
+  });
+  const go = (nextPage: Page) => { setPage(nextPage); setMobileMenu(false); if (nextPage !== 'Expenses') setSelectedBatch(''); };
+  const saveExpense = async (event: FormEvent) => {
+    event.preventDefault();
+    const quantity = Number(form.quantity); const price = Number(form.price); const total = calculateExpenseTotal(quantity, price);
+    if (!form.productName.trim() || quantity <= 0 || price < 0 || !Number.isFinite(total)) { notify('Add a product name and a valid quantity and price.'); return; }
+    const expense: Expense = { id: newId(), productName: form.productName.trim(), category: form.category as ExpenseCategory, quantity, unit: form.unit as Unit, price, total, supplier: form.supplier || '—', date: form.date || todayISO(), batchId: form.batchId, createdBy: user?.name ?? 'Farm team', note: form.note, ocrText: form.ocrText };
+    setBusy(true);
+    try {
+      const saved = await createCloudExpense(expense, user?.uid, pickedFile ?? undefined);
+      setData((previous) => {
+        return { ...previous, expenses: [saved, ...previous.expenses], inventory: applyExpenseToInventory(previous.inventory, saved) };
+      });
+      closeModal(); notify('Expense saved · inventory updated automatically.');
+    } catch (error) { notify(error instanceof Error ? error.message : 'Could not save expense. Check Firebase configuration and rules.'); }
+    finally { setBusy(false); }
+  };
+  const saveUsage = async (event: FormEvent) => {
+    event.preventDefault();
+    const item = data.inventory.find((candidate) => candidate.id === form.inventoryId);
+    const quantity = Number(form.quantityUsed);
+    if (!item || quantity <= 0) { notify('Choose a product and enter a valid quantity.'); return; }
+    if (quantity > item.currentStock) { notify(`Only ${item.currentStock} ${item.unit} available. Stock cannot go below zero.`); return; }
+    const usage: Usage = { id: newId(), productName: item.productName, inventoryId: item.id, quantityUsed: quantity, date: form.date || todayISO(), batchId: form.batchId, note: form.note };
+    setBusy(true);
+    try {
+      await createCloudUsage(usage, user?.uid);
+      setData((previous) => ({ ...previous, inventory: applyUsageToInventory(previous.inventory, item.id, quantity, usage.date), usage: [usage, ...previous.usage] }));
+      closeModal(); notify('Usage recorded · inventory balance updated.');
+    } catch (error) { notify(error instanceof Error ? error.message : 'Could not record usage.'); }
+    finally { setBusy(false); }
+  };
+  const saveBatch = async (event: FormEvent) => {
+    event.preventDefault();
+    const batch: Batch = { id: newId(), batchName: form.batchName.trim(), type: form.type as BatchType, totalChicks: Number(form.totalChicks), startDate: form.startDate, status: form.status as BatchStatus, notes: form.notes };
+    if (!batch.batchName || batch.totalChicks <= 0) { notify('Enter a batch name and a chick count greater than zero.'); return; }
+    setBusy(true);
+    try { await createCloudBatch(batch); setData((previous) => ({ ...previous, batches: [batch, ...previous.batches] })); closeModal(); notify('New batch created.'); }
+    catch (error) { notify(error instanceof Error ? error.message : 'Could not create batch.'); }
+    finally { setBusy(false); }
+  };
+  const saveStock = async (event: FormEvent) => {
+    event.preventDefault();
+    const quantity = Number(form.quantity);
+    let item = data.inventory.find((candidate) => candidate.id === form.inventoryId);
+    if (form.createNew === 'true') {
+      if (!form.productName.trim() || quantity <= 0) { notify('Enter an item name and a valid stock quantity.'); return; }
+      item = { id: inventoryIdFor(form.productName), productName: form.productName.trim(), category: form.category as ExpenseCategory, currentStock: 0, unit: form.unit as Unit, lowStockLevel: Number(form.lowStockLevel) || 0, lastUpdated: todayISO() };
+    }
+    if (!item || quantity <= 0) { notify('Enter a quantity greater than zero.'); return; }
+    const updated = { ...item, currentStock: item.currentStock + quantity, lastUpdated: todayISO() };
+    setBusy(true);
+    try {
+      await addCloudStock(updated, quantity);
+      setData((previous) => ({ ...previous, inventory: previous.inventory.some((row) => row.id === item!.id) ? previous.inventory.map((row) => row.id === item!.id ? updated : row) : [updated, ...previous.inventory] }));
+      closeModal(); notify(`${quantity} ${updated.unit} added to ${updated.productName}.`);
+    } catch (error) { notify(error instanceof Error ? error.message : 'Could not update stock.'); }
+    finally { setBusy(false); }
+  };
+  const saveEdit = async (event: FormEvent) => {
+    event.preventDefault();
+    const previous = data.expenses.find((expense) => expense.id === form.id);
+    if (!previous) return;
+    const updated = { ...previous, supplier: form.supplier, date: form.date, note: form.note };
+    setBusy(true);
+    try {
+      await updateCloudExpense(updated);
+      setData((current) => ({ ...current, expenses: current.expenses.map((expense) => expense.id === updated.id ? updated : expense) }));
+      closeModal(); notify('Expense updated.');
+    } catch { notify('Could not update this expense.'); }
+    finally { setBusy(false); }
+  };
+  const confirmDelete = async () => {
+    const expense = data.expenses.find((row) => row.id === form.id);
+    if (!expense || !isAdmin) return;
+    const inventoryItem = data.inventory.find((item) => norm(item.productName) === norm(expense.productName));
+    setBusy(true);
+    try {
+      await deleteCloudExpense(expense, inventoryItem?.id);
+      setData((previous) => ({ ...previous, expenses: previous.expenses.filter((row) => row.id !== expense.id), inventory: inventoryItem ? previous.inventory.map((item) => item.id === inventoryItem.id ? { ...item, currentStock: Math.max(0, item.currentStock - expense.quantity), lastUpdated: todayISO() } : item) : previous.inventory }));
+      closeModal(); notify('Expense removed. Stock was adjusted.');
+    } catch { notify('Could not delete the expense. Check your permissions.'); }
+    finally { setBusy(false); }
+  };
+  const chooseReceipt = async (file?: File) => {
+    if (!file) return;
+    setPickedFile(file);
+    if (receiptPreview.startsWith('blob:')) URL.revokeObjectURL(receiptPreview);
+    setReceiptPreview(URL.createObjectURL(file));
+    setOcrBusy(true);
+    try {
+      const { createWorker } = await import('tesseract.js');
+      const worker = await createWorker('eng');
+      const result = await worker.recognize(file);
+      const text = result.data.text.trim();
+      await worker.terminate();
+      const lines = text.split('\n').map((line) => line.trim()).filter(Boolean);
+      const totalLine = lines.filter((line) => /grand total|total|amount due|amount|paid|balance|sum/i.test(line)).pop();
+      const explicitAmounts = totalLine?.match(/[\d,]+(?:\.\d{2})?/g)?.map((value) => Number(value.replace(/,/g, ''))).filter((value) => Number.isFinite(value) && value > 0) ?? [];
+      const fallbackAmounts = [...text.matchAll(/[\d,]+(?:\.\d{2})?/g)].map((match) => Number(match[0].replace(/,/g, ''))).filter((value) => Number.isFinite(value) && value > 0).sort((a, b) => b - a);
+      const candidate = explicitAmounts.at(-1) ?? fallbackAmounts[0];
+      const dates = text.match(/\b(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})\b|\b(\d{1,2})[-/.](\d{1,2})[-/.](20\d{2})\b/);
+      let parsedDate = form.date;
+      if (dates) {
+        if (dates[1]) parsedDate = `${dates[1]}-${dates[2].padStart(2, '0')}-${dates[3].padStart(2, '0')}`;
+        else parsedDate = `${dates[6]}-${dates[5].padStart(2, '0')}-${dates[4].padStart(2, '0')}`;
+      }
+      const product = lines.find((line) => /feed|chick|vaccine|vitamin|medicine|equipment|drink|bag|grain/i.test(line)) || '';
+      setForm((previous) => ({ ...previous, ...(product && !previous.productName ? { productName: product.slice(0, 60) } : {}), ...(candidate ? { quantity: '1', price: String(candidate), total: String(candidate) } : {}), date: parsedDate, ocrText: text }));
+      notify('Receipt scanned. Review the suggested details before saving.');
+    } catch { notify('Receipt image added, but OCR could not read it. You can enter details manually.'); }
+    finally { setOcrBusy(false); }
+  };
+  const handleLogin = async (event: FormEvent) => {
+    event.preventDefault(); setLoginError(''); setAuthBusy(true);
+    try {
+      if (firebaseReady) setUser(await loginWithFirebase(loginEmail, loginPass));
+      else {
+        if (!loginEmail.includes('@') || loginPass.length < 4) throw new Error('Enter a valid email and password.');
+        setUser(loginEmail.toLowerCase().startsWith('worker') ? { email: loginEmail, name: 'Grace', role: 'Worker', uid: 'demo-worker' } : { ...DEMO_OWNER, email: loginEmail });
+      }
+    } catch (error) { setLoginError(error instanceof Error ? error.message : 'Could not sign in.'); }
+    finally { setAuthBusy(false); }
+  };
+  const handleLogout = async () => { if (firebaseReady) await logoutFirebase().catch(() => undefined); setUser(null); setPage('Dashboard'); };
+  const exportExcel = async (rows: Expense[], filename: string) => {
+    const XLSX = await import('xlsx');
+    const sheet = XLSX.utils.json_to_sheet(rows.map((row) => ({ Date: row.date, Product: row.productName, Category: row.category, Quantity: row.quantity, Unit: row.unit, 'Unit price': row.price, Total: row.total, Supplier: row.supplier, Batch: data.batches.find((batch) => batch.id === row.batchId)?.batchName || '—' })));
+    const workbook = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(workbook, sheet, 'Expenses'); XLSX.writeFile(workbook, filename);
+  };
+  const exportPdf = async (rows: Expense[], title: string) => {
+    const { jsPDF } = await import('jspdf');
+    const pdf = new jsPDF({ orientation: 'landscape' });
+    pdf.setFillColor(14, 59, 46); pdf.rect(0, 0, 297, 30, 'F');
+    pdf.setTextColor(255, 255, 255); pdf.setFontSize(16); pdf.text('TMO FARMS', 14, 13); pdf.setFontSize(10); pdf.text(title, 14, 22);
+    pdf.setTextColor(40, 50, 45); pdf.setFontSize(9);
+    const headers = ['Date', 'Product', 'Category', 'Qty', 'Price', 'Total', 'Supplier', 'Batch'];
+    const widths = [28, 42, 36, 22, 30, 32, 46, 35]; let x = 14; let y = 42;
+    headers.forEach((head, index) => { pdf.setFont('helvetica', 'bold'); pdf.text(head, x, y); x += widths[index]; });
+    pdf.setFont('helvetica', 'normal');
+    rows.slice(0, 24).forEach((row) => {
+      y += 8; x = 14;
+      const cells = [shortDate(row.date), row.productName.slice(0, 20), row.category, `${row.quantity} ${row.unit}`, money(row.price), money(row.total), row.supplier.slice(0, 23), data.batches.find((batch) => batch.id === row.batchId)?.batchName || '—'];
+      cells.forEach((text, index) => { pdf.text(String(text), x, y); x += widths[index]; });
+    });
+    y += 10; pdf.setFont('helvetica', 'bold'); pdf.text(`Total: ${money(safeSum(rows))}`, 14, y); pdf.save(`${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.pdf`);
+  };
+  const exportButtons = (rows: Expense[], label: string) => <div className="export-row"><button className="btn btn-quiet btn-sm" onClick={() => exportPdf(rows, label)}><FileText size={15} /> PDF</button><button className="btn btn-quiet btn-sm" onClick={() => exportExcel(rows, `${label.toLowerCase().replace(/\s+/g, '-')}.xlsx`)}><FileSpreadsheet size={15} /> Excel</button></div>;
+  const batchCost = (batchId: string) => safeSum(data.expenses.filter((expense) => expense.batchId === batchId));
+  const reportRows = useMemo(() => {
+    const now = new Date();
+    if (reportPeriod === 'Per Batch') return selectedBatch ? data.expenses.filter((row) => row.batchId === selectedBatch) : data.expenses;
+    if (reportPeriod === 'Daily') return data.expenses.filter((row) => row.date === todayISO());
+    if (reportPeriod === 'Weekly') return data.expenses.filter((row) => row.date >= daysAgo(6) && row.date <= todayISO());
+    return data.expenses.filter((row) => isSameMonth(row.date));
+  }, [reportPeriod, selectedBatch, data.expenses]);
+
+  if (!user) return <LoginScreen email={loginEmail} password={loginPass} setEmail={setLoginEmail} setPassword={setLoginPass} onSubmit={handleLogin} busy={authBusy} error={loginError} />;
+
+  return <div className="app-shell">
+    <aside className={`sidebar ${mobileMenu ? 'sidebar-open' : ''}`}>
+      <div className="brand-lockup"><div className="brand-icon"><Egg size={21} fill="currentColor" strokeWidth={1.7} /></div><div><strong>TMO <span>FARMS</span></strong><small>POULTRY LOGBOOK</small></div><button className="mobile-close icon-btn" aria-label="Close menu" onClick={() => setMobileMenu(false)}><X size={19} /></button></div>
+      <div className="side-caption">WORKSPACE</div>
+      <nav className="side-nav" aria-label="Main navigation">{NAV.map(({ name, icon: Icon }) => <button key={name} className={`nav-item ${page === name ? 'active' : ''}`} onClick={() => go(name)}><Icon size={19} strokeWidth={1.9} /><span>{name}</span>{name === 'Inventory' && lowStock.length > 0 && <span className="nav-count">{lowStock.length}</span>}</button>)}</nav>
+      <div className="side-bottom"><div className="season-card"><div className="season-icon"><Sprout size={17} /></div><div><strong>Growing strong</strong><span>{activeBatches} active flocks</span></div><ChevronRight size={15} /></div><div className="side-user"><div className="avatar">{user.name.slice(0, 1).toUpperCase()}</div><div className="side-user-text"><strong>{user.name}</strong><span>{user.role} · TMO Farms</span></div><button className="icon-btn side-logout" title="Sign out" onClick={handleLogout}><LogOut size={17} /></button></div></div>
+    </aside>
+    {mobileMenu && <button className="mobile-scrim" aria-label="Close navigation" onClick={() => setMobileMenu(false)} />}
+    <main className="main-area">
+      <header className="topbar"><div className="topbar-left"><button className="icon-btn menu-toggle" aria-label="Open menu" onClick={() => setMobileMenu(true)}><Menu size={21} /></button><div className="breadcrumb"><span>Farm management</span><ChevronRight size={14} /><strong>{page}</strong></div></div><div className="topbar-right"><div className="today-pill"><CalendarDays size={15} /><span>{new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }).format(new Date())}</span></div><div className="top-divider" /><button className="icon-btn notification-btn" title={lowStock.length ? `${lowStock.length} low stock alerts` : 'No new alerts'} onClick={() => lowStock.length ? go('Inventory') : notify('You are all caught up.')}><Bell size={18} />{lowStock.length > 0 && <i />}</button><button className="user-chip" onClick={() => go('Settings')}><span className="avatar avatar-small">{user.name.slice(0, 1).toUpperCase()}</span><span>{user.name}</span><ChevronDown size={14} /></button></div></header>
+      <div className="page-wrap">
+        {page === 'Dashboard' && <Dashboard data={data} user={user} totalMonth={totalMonth} totalToday={totalToday} feedStock={feedStock} activeBatches={activeBatches} lowStock={lowStock} onNavigate={go} onOpen={openModal} batchCost={batchCost} />}
+        {page === 'Expenses' && <ExpensesPage expenses={filteredExpenses} allExpenses={data.expenses} batches={data.batches} search={search} setSearch={setSearch} category={categoryFilter} setCategory={setCategoryFilter} batch={batchFilter} setBatch={setBatchFilter} start={startFilter} setStart={setStartFilter} end={endFilter} setEnd={setEndFilter} selectedBatch={selectedBatch} setSelectedBatch={setSelectedBatch} onOpen={openModal} onExportPdf={exportPdf} onExportExcel={exportExcel} isAdmin={isAdmin} />}
+        {page === 'Inventory' && <InventoryPage items={data.inventory} usage={data.usage} onOpen={openModal} />}
+        {page === 'Batches' && <BatchesPage batches={data.batches} batchCost={batchCost} onOpen={openModal} onSelect={(id) => { setSelectedBatch(id); setPage('Expenses'); }} />}
+        {page === 'Reports' && <ReportsPage period={reportPeriod} setPeriod={setReportPeriod} batch={selectedBatch} setBatch={setSelectedBatch} batches={data.batches} expenses={reportRows} allExpenses={data.expenses} onExportPdf={exportPdf} onExportExcel={exportExcel} />}
+        {page === 'Settings' && <SettingsPage user={user} onLogout={handleLogout} firebaseReady={firebaseReady} />}
+        <footer className="page-footer"><span>© {new Date().getFullYear()} TMO Farms</span><span>Every good flock starts with a good record.</span></footer>
+      </div>
+    </main>
+    <nav className="mobile-bottom-nav">{NAV.slice(0, 4).map(({ name, icon: Icon }) => <button key={name} className={page === name ? 'mobile-active' : ''} onClick={() => go(name)}><Icon size={19} /><span>{name === 'Dashboard' ? 'Home' : name}</span></button>)}<button onClick={() => setMobileMenu(true)}><MoreHorizontal size={19} /><span>More</span></button></nav>
+    {modal && <FarmModal modal={modal} form={form} setField={setField} data={data} busy={busy} pickedFile={pickedFile} preview={receiptPreview} ocrBusy={ocrBusy} onReceipt={chooseReceipt} onClose={closeModal} onExpense={saveExpense} onUsage={saveUsage} onBatch={saveBatch} onStock={saveStock} onEdit={saveEdit} onDelete={confirmDelete} isAdmin={isAdmin} />}
+    {toast && <div className="toast"><span className="toast-check"><Check size={14} /></span>{toast}<button aria-label="Dismiss" onClick={() => setToast('')}><X size={15} /></button></div>}
+  </div>;
+}
+
+function LoginScreen({ email, password, setEmail, setPassword, onSubmit, busy, error }: { email: string; password: string; setEmail: (v: string) => void; setPassword: (v: string) => void; onSubmit: (e: FormEvent) => void; busy: boolean; error: string }) {
+  return <div className="login-page"><div className="login-left"><div className="login-brand"><div className="brand-icon"><Egg size={22} fill="currentColor" /></div><strong>TMO <span>FARMS</span></strong></div><div className="login-story"><span className="eyebrow light-eyebrow"><span className="live-dot" /> FARM OPERATIONS, IN GOOD HANDS</span><h1>Good records.<br /><em>Stronger flocks.</em></h1><p>One calm place to keep track of your feed, spending, and every growing batch.</p><div className="login-metrics"><div><strong>500</strong><span>broilers growing</span></div><i /><div><strong>100%</strong><span>farm clarity</span></div></div></div><div className="login-decoration"><span className="decor-sun" /><span className="decor-hill hill-one" /><span className="decor-hill hill-two" /><span className="decor-house">TMO</span></div><small className="login-copyright">TMO Farms · Built for the people who raise them.</small></div><div className="login-right"><div className="login-form-wrap"><div className="login-form-icon"><Leaf size={22} /></div><span className="eyebrow">YOUR FARM, AT A GLANCE</span><h2>Welcome back</h2><p>Sign in to pick up where the farm left off.</p><form onSubmit={onSubmit} className="form-stack"><label>Email address<span className="input-wrap"><UserRound size={16} /><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" required placeholder="you@yourfarm.com" /></span></label><label>Password<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required placeholder="Enter your password" /></label>{error && <div className="form-error"><AlertTriangle size={15} />{error}</div>}<button className="btn btn-primary login-submit" disabled={busy}>{busy ? 'Signing in…' : 'Sign in to TMO Farms'}<ChevronRight size={17} /></button></form><div className="demo-note"><div className="demo-note-icon"><ShieldCheck size={17} /></div><div><strong>Try the demo farm</strong><span>owner@tmofarms.com · farm2025</span><small>Use worker@tmofarms.com to preview worker access.</small></div></div><div className="login-secure"><ShieldCheck size={14} /> Secure farm access · {firebaseReady ? 'Firebase Authentication' : 'Demo mode'}</div></div></div></div>;
+}
+
+function PageHeading({ eyebrow, title, subtitle, action }: { eyebrow: string; title: string; subtitle: string; action?: ReactNode }) {
+  return <div className="page-heading"><div><span className="eyebrow"><span className="heading-dot" />{eyebrow}</span><h1>{title}</h1><p>{subtitle}</p></div>{action && <div className="heading-action">{action}</div>}</div>;
+}
+function MetricCard({ label, value, detail, icon: Icon, accent, trend }: { label: string; value: string; detail: string; icon: typeof Wallet; accent: string; trend?: string }) {
+  return <article className="metric-card"><div className="metric-top"><span>{label}</span><span className={`metric-icon ${accent}`}><Icon size={18} /></span></div><div className="metric-value">{value}</div><div className="metric-foot"><span>{detail}</span>{trend && <span className="metric-trend"><ArrowUpRight size={13} />{trend}</span>}</div></article>;
+}
+function Dashboard({ data, user, totalMonth, totalToday, feedStock, activeBatches, lowStock, onNavigate, onOpen, batchCost }: { data: FarmSnapshot; user: FarmUser; totalMonth: number; totalToday: number; feedStock: number; activeBatches: number; lowStock: InventoryItem[]; onNavigate: (page: Page) => void; onOpen: (modal: ModalName) => void; batchCost: (id: string) => number }) {
+  const categoryData = categorySummary(data.expenses);
+  const last7 = sevenDayChart(data.expenses);
+  const recent = [...data.expenses].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 5);
+  const greeting = new Date().getHours() < 12 ? 'Good morning' : new Date().getHours() < 18 ? 'Good afternoon' : 'Good evening';
+  return <><PageHeading eyebrow="FARM OVERVIEW" title={`${greeting}, ${user.name.split(' ')[0]}.`} subtitle="Here’s how things are growing around the farm today." action={<button className="btn btn-primary" onClick={() => onOpen('expense')}><Plus size={17} /> Add expense</button>} />
+    {lowStock.length > 0 && <button className="alert-banner" onClick={() => onNavigate('Inventory')}><span className="alert-icon"><AlertTriangle size={18} /></span><span><strong>A little attention needed</strong><small>{lowStock.length} {lowStock.length === 1 ? 'item is' : 'items are'} running low — check your feed and supplies.</small></span><span className="alert-action">Review inventory <ChevronRight size={15} /></span></button>}
+    <div className="metrics-grid"><MetricCard label="Expenses this month" value={money(totalMonth)} detail="Across all farm purchases" icon={Wallet} accent="green" /><MetricCard label="Expenses today" value={money(totalToday)} detail={totalToday ? `${todayExpenses(data.expenses).length} entries today` : 'No entries recorded yet'} icon={ShoppingCart} accent="yellow" /><MetricCard label="Feed in stock" value={`${feedStock} bags`} detail="Across feed products" icon={Wheat} accent="sage" /><MetricCard label="Active batches" value={String(activeBatches).padStart(2, '0')} detail={`${data.batches.filter((batch) => batch.status === 'Active').reduce((sum, batch) => sum + batch.totalChicks, 0).toLocaleString()} birds in care`} icon={Egg} accent="dark" /></div>
+    <div className="quick-actions"><span className="quick-label">QUICK ACTIONS</span><button onClick={() => onOpen('expense')}><span className="quick-icon qi-green"><Plus size={17} /></span><span><strong>Add expense</strong><small>Log a farm purchase</small></span><ChevronRight size={16} /></button><button onClick={() => onOpen('usage')}><span className="quick-icon qi-yellow"><ArrowDownRight size={17} /></span><span><strong>Record usage</strong><small>Track stock used</small></span><ChevronRight size={16} /></button><button onClick={() => onOpen('batch')}><span className="quick-icon qi-sage"><Egg size={17} /></span><span><strong>Add a batch</strong><small>Start a new flock</small></span><ChevronRight size={16} /></button></div>
+    <div className="chart-grid"><section className="panel chart-panel"><div className="panel-head"><div><span className="eyebrow">SPENDING OVERVIEW</span><h3>Expenses by category</h3></div><span className="range-chip">This month <ChevronDown size={13} /></span></div>{categoryData.length ? <div className="chart-box"><ResponsiveContainer width="100%" height="100%"><BarChart data={categoryData} margin={{ top: 8, right: 8, left: 0, bottom: 6 }}><CartesianGrid strokeDasharray="3 5" vertical={false} stroke="#edf1ed" /><XAxis dataKey="category" axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: '#79877e' }} interval={0} /><YAxis axisLine={false} tickLine={false} width={44} tick={{ fontSize: 10, fill: '#879187' }} tickFormatter={(value) => value >= 1000 ? `${Math.round(value / 1000)}k` : String(value)} /><Tooltip formatter={(value) => money(Number(value))} contentStyle={{ borderRadius: 12, border: '1px solid #e8eee8', fontSize: 12 }} /><Bar dataKey="amount" radius={[6, 6, 0, 0]}>{categoryData.map((entry) => <Cell key={entry.category} fill={CATEGORY_SWATCH[entry.category]} />)}</Bar></BarChart></ResponsiveContainer></div> : <EmptyChart text="Add an expense to see your category breakdown." />}</section>
+      <section className="panel chart-panel"><div className="panel-head"><div><span className="eyebrow">DAILY SPENDING</span><h3>Last 7 days</h3></div><span className="trend-total"><TrendingUp size={14} /> {money(last7.reduce((sum, item) => sum + item.amount, 0))}</span></div><div className="chart-box"><ResponsiveContainer width="100%" height="100%"><LineChart data={last7} margin={{ top: 12, right: 8, left: 0, bottom: 5 }}><CartesianGrid strokeDasharray="3 5" vertical={false} stroke="#edf1ed" /><XAxis dataKey="day" axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: '#879187' }} /><YAxis axisLine={false} tickLine={false} width={44} tick={{ fontSize: 10, fill: '#879187' }} tickFormatter={(value) => value >= 1000 ? `${Math.round(value / 1000)}k` : String(value)} /><Tooltip formatter={(value) => money(Number(value))} contentStyle={{ borderRadius: 12, border: '1px solid #e8eee8', fontSize: 12 }} /><Line type="monotone" dataKey="amount" stroke="#159264" strokeWidth={2.5} dot={{ r: 3, fill: '#fff', stroke: '#159264', strokeWidth: 2 }} activeDot={{ r: 5 }} /></LineChart></ResponsiveContainer></div></section></div>
+    <section className="panel recent-panel"><div className="panel-head"><div><span className="eyebrow">LATEST FARM ACTIVITY</span><h3>Recent expenses</h3></div><button className="text-link" onClick={() => onNavigate('Expenses')}>View all expenses <ChevronRight size={15} /></button></div><ExpenseTable rows={recent} batches={data.batches} compact /></section>
+    <div className="batch-strip"><div className="batch-strip-copy"><span className="batch-strip-mark"><Sprout size={18} /></span><div><strong>Your farm is in motion</strong><span>{activeBatches} active batches · {money(data.batches.filter((b) => b.status === 'Active').reduce((sum, b) => sum + batchCost(b.id), 0))} invested in active flocks</span></div></div><button className="text-link" onClick={() => onNavigate('Batches')}>Explore batches <ChevronRight size={15} /></button></div>
+  </>;
+}
+function EmptyChart({ text }: { text: string }) { return <div className="empty-chart"><div className="empty-illustration"><Sprout size={25} /></div><span>{text}</span></div>; }
+function ExpenseTable({ rows, batches, compact = false, isAdmin = false, onEdit, onDelete }: { rows: Expense[]; batches: Batch[]; compact?: boolean; isAdmin?: boolean; onEdit?: (row: Expense) => void; onDelete?: (row: Expense) => void }) {
+  return <div className="table-scroll"><table className="data-table"><thead><tr><th>Date</th><th>Product</th><th>Category</th><th>Quantity</th>{!compact && <th>Price</th>}<th>Total</th><th>Supplier</th><th>Batch</th>{!compact && <th>Receipt</th>}{!compact && <th />}</tr></thead><tbody>{rows.length ? rows.map((row) => <tr key={row.id}><td className="muted-cell">{shortDate(row.date)}</td><td><div className="product-cell"><span className={`product-dot dot-${row.category === 'Feed' ? 'green' : row.category === 'Drugs/Vaccines' ? 'yellow' : 'sage'}`} /><strong>{row.productName}</strong></div></td><td><span className="category-pill"><i style={{ background: CATEGORY_SWATCH[row.category] }} />{row.category}</span></td><td>{row.quantity} <span className="muted-cell">{row.unit}</span></td>{!compact && <td>{money(row.price)}</td>}<td className="amount-cell">{money(row.total)}</td><td className="muted-cell">{row.supplier}</td><td><span className="batch-tag">{batches.find((batch) => batch.id === row.batchId)?.batchName || '—'}</span></td>{!compact && <td>{row.receiptImageUrl ? <a className="receipt-link" href={row.receiptImageUrl} target="_blank" rel="noreferrer"><FolderOpen size={14} /> View</a> : <span className="muted-cell">—</span>}</td>}{!compact && <td><div className="row-actions"><button className="icon-btn row-action" title="Edit" onClick={() => onEdit?.(row)}><MoreHorizontal size={16} /></button>{isAdmin && <button className="icon-btn row-action row-delete" title="Delete" onClick={() => onDelete?.(row)}><X size={15} /></button>}</div></td>}</tr>) : <tr><td colSpan={compact ? 7 : 10}><div className="table-empty"><ClipboardList size={20} /><span>No expenses match these filters.</span></div></td></tr>}</tbody></table></div>;
+}
+function ExpensesPage(props: { expenses: Expense[]; allExpenses: Expense[]; batches: Batch[]; search: string; setSearch: (v: string) => void; category: string; setCategory: (v: string) => void; batch: string; setBatch: (v: string) => void; start: string; setStart: (v: string) => void; end: string; setEnd: (v: string) => void; selectedBatch: string; setSelectedBatch: (v: string) => void; onOpen: (modal: ModalName, row?: Expense) => void; onExportPdf: (rows: Expense[], label: string) => void; onExportExcel: (rows: Expense[], filename: string) => void; isAdmin: boolean }) {
+  return <><PageHeading eyebrow="FARM SPENDING" title="Expenses logbook" subtitle="Every purchase, in one place. Find it, check it, or export it." action={<button className="btn btn-primary" onClick={() => props.onOpen('expense')}><Plus size={17} /> Add expense</button>} />
+    <section className="panel expense-panel"><div className="expense-toolbar"><div className="search-box"><Search size={16} /><input placeholder="Search products or supplier…" value={props.search} onChange={(e) => props.setSearch(e.target.value)} /></div><div className="filters-group"><div className="select-wrap"><Filter size={14} /><select value={props.category} onChange={(e) => props.setCategory(e.target.value)}><option>All categories</option>{CATEGORIES.map((item) => <option key={item}>{item}</option>)}</select><ChevronDown size={13} /></div><select className="filter-select" value={props.batch} onChange={(e) => { props.setBatch(e.target.value); props.setSelectedBatch(''); }}><option>All batches</option>{props.batches.map((batch) => <option key={batch.id} value={batch.id}>{batch.batchName}</option>)}</select><div className="date-filter"><input type="date" aria-label="From date" value={props.start} onChange={(e) => props.setStart(e.target.value)} /><span>to</span><input type="date" aria-label="To date" value={props.end} onChange={(e) => props.setEnd(e.target.value)} /></div></div></div>{props.selectedBatch && <div className="selected-batch-note"><Egg size={15} /> Showing expenses for <strong>{props.batches.find((batch) => batch.id === props.selectedBatch)?.batchName}</strong><button onClick={() => props.setSelectedBatch('')}>Clear filter <X size={13} /></button></div>}<ExpenseTable rows={props.expenses} batches={props.batches} isAdmin={props.isAdmin} onEdit={(row) => props.onOpen('edit', row)} onDelete={(row) => props.onOpen('delete', row)} /><div className="table-foot"><span>{props.expenses.length} {props.expenses.length === 1 ? 'entry' : 'entries'} shown</span><div className="table-foot-right"><strong>Filtered total <b>{money(safeSum(props.expenses))}</b></strong></div></div><div className="logbook-export"><button className="btn btn-quiet btn-sm" onClick={() => props.onExportPdf(props.expenses, 'Farm Expenses')}><FileText size={15} /> Export PDF</button><button className="btn btn-quiet btn-sm" onClick={() => props.onExportExcel(props.expenses, 'tmo-farm-expenses.xlsx')}><FileSpreadsheet size={15} /> Export Excel</button></div></section>
+  </>;
+}
+function InventoryPage({ items, usage, onOpen }: { items: InventoryItem[]; usage: Usage[]; onOpen: (modal: ModalName, item?: InventoryItem) => void }) {
+  const feedItems = items.filter((item) => item.category === 'Feed'); const supplyItems = items.length - feedItems.length; const low = items.filter((item) => item.currentStock <= item.lowStockLevel).length;
+  return <><PageHeading eyebrow="STOCK & SUPPLIES" title="Inventory" subtitle="Know what's on hand before the next delivery arrives." action={<><button className="btn btn-outline" onClick={() => onOpen('usage')}><ArrowDownRight size={16} /> Record usage</button><button className="btn btn-primary" onClick={() => onOpen('stock')}><Plus size={17} /> Add stock</button></>} /><div className="inventory-summary"><div><span className="summary-icon sum-green"><Wheat size={18} /></span><div><small>Feed items</small><strong>{feedItems.length}</strong></div></div><div><span className="summary-icon sum-yellow"><Package size={18} /></span><div><small>Other supplies</small><strong>{supplyItems}</strong></div></div><div><span className="summary-icon sum-red"><AlertTriangle size={18} /></span><div><small>Need restocking</small><strong>{low}</strong></div></div><div><span className="summary-icon sum-sage"><Activity size={18} /></span><div><small>Usage records</small><strong>{usage.length}</strong></div></div></div><section className="panel inventory-panel"><div className="panel-head"><div><span className="eyebrow">STOCK ON HAND</span><h3>Farm supplies</h3></div><span className="stock-legend"><i className="legend-ok" /> In good shape <i className="legend-low" /> Restock soon</span></div><div className="table-scroll"><table className="data-table inventory-table"><thead><tr><th>Product</th><th>Category</th><th>Current stock</th><th>Low stock at</th><th>Status</th><th>Last updated</th><th /></tr></thead><tbody>{items.map((item) => { const isLow = item.currentStock <= item.lowStockLevel; return <tr key={item.id}><td><div className="product-cell"><span className={`inventory-symbol ${item.category === 'Feed' ? 'inv-feed' : 'inv-other'}`}>{item.category === 'Feed' ? <Wheat size={16} /> : <Package size={16} />}</span><strong>{item.productName}</strong></div></td><td><span className="category-pill"><i style={{ background: CATEGORY_SWATCH[item.category] }} />{item.category}</span></td><td><strong className="stock-number">{item.currentStock}</strong> <span className="muted-cell">{item.unit}</span>{isLow && <div className="stock-meter"><span style={{ width: `${Math.min(100, Math.max(14, item.currentStock / Math.max(1, item.lowStockLevel) * 100))}%` }} /></div>}</td><td>{item.lowStockLevel} <span className="muted-cell">{item.unit}</span></td><td><span className={`status-badge ${isLow ? 'status-low' : 'status-ok'}`}><i />{isLow ? 'Low stock' : 'In stock'}</span></td><td className="muted-cell">{shortDate(item.lastUpdated)}</td><td><button className="btn btn-quiet btn-xs" onClick={() => onOpen('stock', item)}><Plus size={14} /> Add</button></td></tr>; })}{!items.length && <tr><td colSpan={7}><div className="table-empty">No inventory items yet.</div></td></tr>}</tbody></table></div><div className="inventory-mobile-list">{items.map((item) => { const isLow = item.currentStock <= item.lowStockLevel; return <article key={item.id} className="mobile-stock-card"><div className="mobile-stock-top"><span className={`inventory-symbol ${item.category === 'Feed' ? 'inv-feed' : 'inv-other'}`}>{item.category === 'Feed' ? <Wheat size={16} /> : <Package size={16} />}</span><div><strong>{item.productName}</strong><small>{item.category}</small></div><span className={`status-badge ${isLow ? 'status-low' : 'status-ok'}`}><i />{isLow ? 'Low' : 'OK'}</span></div><div className="mobile-stock-values"><div><small>On hand</small><strong>{item.currentStock} <span>{item.unit}</span></strong></div><div><small>Low at</small><strong>{item.lowStockLevel} <span>{item.unit}</span></strong></div><button className="btn btn-quiet btn-xs" onClick={() => onOpen('stock', item)}><Plus size={14} /> Add</button></div></article>; })}</div></section><div className="inventory-tip"><span><Leaf size={17} /></span><div><strong>Little and often keeps the farm moving.</strong><small>Stock increases automatically when you log a farm purchase. Record usage as feed and supplies are used.</small></div></div></>;
+}
+function BatchesPage({ batches, batchCost, onOpen, onSelect }: { batches: Batch[]; batchCost: (id: string) => number; onOpen: (modal: ModalName) => void; onSelect: (id: string) => void }) {
+  return <><PageHeading eyebrow="FLOCK MANAGEMENT" title="Your batches" subtitle="A clear view of every flock, from placement through market day." action={<button className="btn btn-primary" onClick={() => onOpen('batch')}><Plus size={17} /> Create batch</button>} /><div className="batch-overview"><div><span>Active flocks</span><strong>{batches.filter((b) => b.status === 'Active').length}</strong><small>under your care today</small></div><div><span>Birds on farm</span><strong>{batches.filter((b) => b.status === 'Active').reduce((sum, b) => sum + b.totalChicks, 0).toLocaleString()}</strong><small>across active batches</small></div><div><span>Farm investment</span><strong>{money(batches.reduce((sum, b) => sum + batchCost(b.id), 0))}</strong><small>recorded batch expenses</small></div></div><div className="batches-grid">{batches.map((batch, index) => { const costs = batchCost(batch.id); const age = Math.max(0, Math.floor((Date.now() - new Date(`${batch.startDate}T12:00:00`).getTime()) / 86400000)); return <article className={`batch-card ${batch.status.toLowerCase()}`} key={batch.id}><div className="batch-card-top"><span className={`flock-mark flock-${index % 3}`}><Egg size={22} /></span><span className={`status-badge ${batch.status === 'Active' ? 'status-ok' : batch.status === 'Sold' ? 'status-sold' : 'status-closed'}`}><i />{batch.status}</span></div><span className="batch-type">{batch.type.toUpperCase()} FLOCK</span><h3>{batch.batchName}</h3><p>{batch.notes || 'No batch notes added yet.'}</p><div className="batch-stats"><div><small>Birds placed</small><strong>{batch.totalChicks.toLocaleString()}</strong></div><div><small>Age</small><strong>{age} <em>days</em></strong></div><div><small>Started</small><strong>{shortDate(batch.startDate)}</strong></div></div><div className="batch-cost"><span>Total farm cost</span><strong>{money(costs)}</strong></div><button className="batch-card-link" onClick={() => onSelect(batch.id)}>View batch expenses <ChevronRight size={15} /></button></article>; })}{!batches.length && <button className="empty-batch" onClick={() => onOpen('batch')}><Plus size={19} /><span>Create your first flock</span></button>}</div></>;
+}
+function ReportsPage({ period, setPeriod, batch, setBatch, batches, expenses, allExpenses, onExportPdf, onExportExcel }: { period: string; setPeriod: (v: string) => void; batch: string; setBatch: (v: string) => void; batches: Batch[]; expenses: Expense[]; allExpenses: Expense[]; onExportPdf: (rows: Expense[], label: string) => void; onExportExcel: (rows: Expense[], filename: string) => void }) {
+  const categories = categorySummary(expenses); const total = safeSum(expenses);
+  return <><PageHeading eyebrow="FARM FINANCIALS" title="Reports" subtitle="See where the farm budget is going, day by day or batch by batch." action={<div className="report-export"><button className="btn btn-quiet btn-sm" onClick={() => onExportPdf(expenses, `${period} Farm Report`)}><FileText size={15} /> PDF</button><button className="btn btn-primary" onClick={() => onExportExcel(expenses, `tmo-${period.toLowerCase()}-report.xlsx`)}><FileSpreadsheet size={15} /> Export report</button></div>} /><section className="report-controls panel"><div><span className="eyebrow">REPORT PERIOD</span><div className="period-tabs">{['Daily', 'Weekly', 'Monthly', 'Per Batch'].map((item) => <button key={item} className={period === item ? 'selected' : ''} onClick={() => setPeriod(item)}>{item}</button>)}</div></div>{period === 'Per Batch' && <label className="batch-select-label">Choose a batch<select value={batch} onChange={(e) => setBatch(e.target.value)}><option value="">All batch records</option>{batches.map((item) => <option key={item.id} value={item.id}>{item.batchName}</option>)}</select></label>}</section><div className="report-highlight"><div className="report-highlight-icon"><Wallet size={20} /></div><div><span>TOTAL EXPENSES · {period.toUpperCase()}</span><strong>{money(total)}</strong><small>{expenses.length} recorded purchase{expenses.length === 1 ? '' : 's'} in this report</small></div><div className="report-highlight-side"><span>All-time farm spend</span><strong>{money(safeSum(allExpenses))}</strong></div></div><div className="report-layout"><section className="panel report-breakdown"><div className="panel-head"><div><span className="eyebrow">SPENDING MIX</span><h3>Category breakdown</h3></div></div>{categories.length ? categories.map((row, index) => <div className="breakdown-row" key={row.category}><div className="breakdown-head"><span><i style={{ background: CATEGORY_SWATCH[row.category] }} />{row.category}</span><strong>{money(row.amount)} <small>{total ? Math.round(row.amount / total * 100) : 0}%</small></strong></div><div className="breakdown-track"><span style={{ width: `${total ? row.amount / total * 100 : 0}%`, background: CATEGORY_SWATCH[row.category] }} /></div></div>) : <div className="empty-chart"><span>No expenses in this period.</span></div>}</section><section className="panel report-insight"><span className="eyebrow">FARM NOTE</span><div className="insight-icon"><Sprout size={21} /></div><h3>Small steps add up.</h3><p>Keep recording purchases and usage to spot changes in your costs early and plan the next flock with confidence.</p><div className="insight-stats"><span><b>{categories.length}</b> categories tracked</span><span><b>{expenses.length}</b> transactions</span></div></section></div><section className="panel report-list"><div className="panel-head"><div><span className="eyebrow">TRANSACTION DETAIL</span><h3>Expense entries</h3></div><span className="report-period-tag">{period} report</span></div><ExpenseTable rows={expenses} batches={batches} compact /></section></>;
+}
+function SettingsPage({ user, onLogout, firebaseReady }: { user: FarmUser; onLogout: () => void; firebaseReady: boolean }) {
+  return <><PageHeading eyebrow="YOUR FARM ACCOUNT" title="Settings & profile" subtitle="Farm details, access level, and app connection status." /><div className="settings-layout"><section className="panel profile-panel"><div className="profile-cover"><div className="profile-avatar">{user.name.slice(0, 1).toUpperCase()}</div></div><div className="profile-body"><span className="eyebrow">SIGNED IN AS</span><h2>{user.name}</h2><p>{user.email}</p><span className={`role-chip ${user.role === 'Admin' ? 'role-admin' : 'role-worker'}`}><ShieldCheck size={14} />{user.role} access</span><div className="profile-divider" /><div className="profile-detail"><span>Farm</span><strong>TMO Farms</strong></div><div className="profile-detail"><span>Account email</span><strong>{user.email}</strong></div><div className="profile-detail"><span>Permissions</span><strong>{user.role === 'Admin' ? 'Full farm access' : 'Add expenses & record usage'}</strong></div><button className="btn btn-outline signout-btn" onClick={onLogout}><LogOut size={16} /> Sign out</button></div></section><div className="settings-side"><section className="panel connection-card"><span className="connection-icon"><Cloud size={20} /></span><span className="eyebrow">DATA CONNECTION</span><h3>{firebaseReady ? 'Firebase is configured' : 'Demo mode is active'}</h3><p>{firebaseReady ? 'Sign-in, farm records, and receipt storage use your Firebase project.' : 'Your demo records are saved in this browser. Add Firebase environment variables before publishing for shared farm data.'}</p><span className={`connection-status ${firebaseReady ? 'connected' : 'demo'}`}><i />{firebaseReady ? 'Connected' : 'Local demo data'}</span></section><section className="panel settings-note"><div className="settings-note-icon"><Users size={18} /></div><div><strong>Farm team access</strong><p>Admin can manage all farm records. Workers can add purchases and record stock usage. Assign team roles in the Firebase <code>users</code> collection.</p></div></section><div className="logo-placeholder"><div className="logo-placeholder-icon"><Egg size={22} /></div><div><span>YOUR FARM MARK</span><strong>Logo placeholder</strong><small>Ready for your TMO Farms logo</small></div><span className="replace-tag">REPLACEABLE</span></div></div></div></>;
+}
+
+function FarmModal({ modal, form, setField, data, busy, pickedFile, preview, ocrBusy, onReceipt, onClose, onExpense, onUsage, onBatch, onStock, onEdit, onDelete, isAdmin }: { modal: ModalName; form: Record<string, string>; setField: (key: string, value: string) => void; data: FarmSnapshot; busy: boolean; pickedFile: File | null; preview: string; ocrBusy: boolean; onReceipt: (file?: File) => void; onClose: () => void; onExpense: (e: FormEvent) => void; onUsage: (e: FormEvent) => void; onBatch: (e: FormEvent) => void; onStock: (e: FormEvent) => void; onEdit: (e: FormEvent) => void; onDelete: () => void; isAdmin: boolean }) {
+  if (!modal) return null;
+  const title = { expense: 'Add a farm expense', usage: 'Record stock usage', batch: 'Start a new batch', stock: 'Add stock to inventory', edit: 'Edit expense details', delete: 'Remove this expense?' }[modal];
+  const batchSelect = <label>Batch<select value={form.batchId} onChange={(e) => setField('batchId', e.target.value)}><option value="">No batch selected</option>{data.batches.map((batch) => <option key={batch.id} value={batch.id}>{batch.batchName} · {batch.type}</option>)}</select></label>;
+  const dateField = <label>Date<input type="date" value={form.date ?? todayISO()} onChange={(e) => setField('date', e.target.value)} required /></label>;
+  return <div className="modal-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}><section className={`modal-card ${modal === 'expense' ? 'modal-wide' : ''}`} role="dialog" aria-modal="true" aria-labelledby="modal-title"><div className="modal-head"><div><span className="eyebrow">TMO FARMS · {modal === 'expense' ? 'PURCHASES' : modal === 'usage' ? 'STOCK MOVEMENT' : modal === 'batch' ? 'FLOCK MANAGEMENT' : modal === 'delete' ? 'CONFIRM ACTION' : 'INVENTORY'}</span><h2 id="modal-title">{title}</h2></div><button className="icon-btn" onClick={onClose} aria-label="Close dialog"><X size={19} /></button></div>
+    {modal === 'expense' && <form className="modal-form" onSubmit={onExpense}><div className="form-grid"><label className="span-two">Product name<input autoFocus value={form.productName} onChange={(e) => setField('productName', e.target.value)} placeholder="e.g. Starter Feed" required /></label><label>Category<select value={form.category} onChange={(e) => setField('category', e.target.value)}>{CATEGORIES.map((category) => <option key={category}>{category}</option>)}</select></label><label>Quantity<div className="input-with-unit"><input type="number" min="0.01" step="any" value={form.quantity} onChange={(e) => setField('quantity', e.target.value)} required /><select value={form.unit} onChange={(e) => setField('unit', e.target.value)}>{UNITS.map((unit) => <option key={unit}>{unit}</option>)}</select></div></label><label>Price per unit<input type="number" min="0" step="any" value={form.price} onChange={(e) => setField('price', e.target.value)} placeholder="0" required /></label><label>Total amount<div className="total-input"><span>₦</span><input type="number" value={form.total} readOnly aria-label="Calculated total" /><small>AUTO</small></div></label><label>Supplier<input value={form.supplier} onChange={(e) => setField('supplier', e.target.value)} placeholder="Supplier name" /></label>{dateField}{batchSelect}<label className="span-two">Note <span className="optional-label">Optional</span><textarea rows={2} value={form.note} onChange={(e) => setField('note', e.target.value)} placeholder="Anything to remember about this purchase?" /></label></div><div className="receipt-upload"><div className="receipt-title"><span className="receipt-icon"><Camera size={17} /></span><div><strong>Receipt photo</strong><small>Scan to fill in product, amount and date</small></div><span className="optional-label">Optional</span></div><label className="upload-zone"><input type="file" accept="image/*" capture="environment" onChange={(e) => onReceipt(e.target.files?.[0])} /><span className="upload-symbol"><Upload size={18} /></span><span><strong>{pickedFile ? pickedFile.name : 'Upload a receipt or take a photo'}</strong><small>{ocrBusy ? 'Reading receipt text…' : 'JPG, PNG · Tesseract OCR runs in your browser'}</small></span>{ocrBusy ? <span className="scan-spinner" /> : <span className="upload-action">Browse</span>}</label>{preview && <div className="receipt-preview"><img src={preview} alt="Receipt preview" /><div><strong>Receipt added</strong><span>Review any OCR suggestions above before saving.</span></div></div>}{form.ocrText && <details className="ocr-details"><summary><Check size={14} /> OCR text scanned · tap to review</summary><pre>{form.ocrText}</pre></details>}</div><div className="modal-footer"><span className="modal-foot-hint"><ShieldCheck size={14} /> Stock increases when this expense is saved.</span><div><button type="button" className="btn btn-quiet" onClick={onClose}>Cancel</button><button type="submit" className="btn btn-primary" disabled={busy || ocrBusy}>{busy ? 'Saving…' : 'Save expense'}<ChevronRight size={16} /></button></div></div></form>}
+    {modal === 'usage' && <form className="modal-form" onSubmit={onUsage}><div className="form-grid"><label className="span-two">Product<select value={form.inventoryId} onChange={(e) => setField('inventoryId', e.target.value)}>{data.inventory.map((item) => <option key={item.id} value={item.id}>{item.productName} · {item.currentStock} {item.unit} available</option>)}</select></label><label>Quantity used<input type="number" min="0.01" step="any" max={data.inventory.find((item) => item.id === form.inventoryId)?.currentStock ?? 0} value={form.quantityUsed} onChange={(e) => setField('quantityUsed', e.target.value)} required /></label>{dateField}{batchSelect}<label className="span-two">Note <span className="optional-label">Optional</span><textarea rows={3} value={form.note} onChange={(e) => setField('note', e.target.value)} placeholder="What was this used for?" /></label></div><div className="stock-available"><Package size={16} /> Available stock: <strong>{data.inventory.find((item) => item.id === form.inventoryId)?.currentStock ?? 0} {data.inventory.find((item) => item.id === form.inventoryId)?.unit ?? ''}</strong><span>Stock cannot go below zero.</span></div><div className="modal-footer"><span /><div><button type="button" className="btn btn-quiet" onClick={onClose}>Cancel</button><button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Saving…' : 'Record usage'}<ChevronRight size={16} /></button></div></div></form>}
+    {modal === 'batch' && <form className="modal-form" onSubmit={onBatch}><div className="form-grid"><label className="span-two">Batch name<input autoFocus value={form.batchName} onChange={(e) => setField('batchName', e.target.value)} placeholder="e.g. Batch 4" required /></label><label>Flock type<select value={form.type} onChange={(e) => setField('type', e.target.value)}><option>Broiler</option><option>Layer</option></select></label><label>Total chicks<input type="number" min="1" step="1" value={form.totalChicks} onChange={(e) => setField('totalChicks', e.target.value)} placeholder="500" required /></label><label>Start date<input type="date" value={form.startDate} onChange={(e) => setField('startDate', e.target.value)} required /></label><label>Status<select value={form.status} onChange={(e) => setField('status', e.target.value)}>{(['Active', 'Sold', 'Closed'] as BatchStatus[]).map((status) => <option key={status}>{status}</option>)}</select></label><label className="span-two">Notes <span className="optional-label">Optional</span><textarea rows={3} value={form.notes} onChange={(e) => setField('notes', e.target.value)} placeholder="House location, source, or flock notes" /></label></div><div className="modal-footer"><span /><div><button type="button" className="btn btn-quiet" onClick={onClose}>Cancel</button><button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Saving…' : 'Create batch'}<ChevronRight size={16} /></button></div></div></form>}
+    {modal === 'stock' && <form className="modal-form" onSubmit={onStock}><div className="stock-mode"><span>{form.createNew === 'true' ? 'Create a new inventory item' : 'Add to existing stock'}</span><button type="button" onClick={() => setField('createNew', form.createNew === 'true' ? 'false' : 'true')}>{form.createNew === 'true' ? 'Choose existing' : '+ Add a new item'}</button></div>{form.createNew === 'true' ? <div className="form-grid"><label className="span-two">Product name<input autoFocus value={form.productName} onChange={(e) => setField('productName', e.target.value)} placeholder="e.g. Layer pellets" /></label><label>Category<select value={form.category} onChange={(e) => setField('category', e.target.value)}>{CATEGORIES.map((category) => <option key={category}>{category}</option>)}</select></label><label>Unit<select value={form.unit} onChange={(e) => setField('unit', e.target.value)}>{UNITS.map((unit) => <option key={unit}>{unit}</option>)}</select></label><label>Low-stock level<input type="number" min="0" step="any" value={form.lowStockLevel} onChange={(e) => setField('lowStockLevel', e.target.value)} /></label><label>Quantity to add<input type="number" min="0.01" step="any" value={form.quantity} onChange={(e) => setField('quantity', e.target.value)} placeholder="0" required /></label></div> : <div className="form-grid"><label className="span-two">Inventory item<select value={form.inventoryId} onChange={(e) => setField('inventoryId', e.target.value)}>{data.inventory.map((item) => <option key={item.id} value={item.id}>{item.productName} · {item.currentStock} {item.unit}</option>)}</select></label><label className="span-two">Quantity to add<input type="number" min="0.01" step="any" value={form.quantity} onChange={(e) => setField('quantity', e.target.value)} placeholder="0" required /></label></div>}<div className="modal-footer"><span /><div><button type="button" className="btn btn-quiet" onClick={onClose}>Cancel</button><button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Saving…' : 'Update stock'}<ChevronRight size={16} /></button></div></div></form>}
+    {modal === 'edit' && <form className="modal-form" onSubmit={onEdit}><div className="locked-expense"><ShoppingCart size={16} /><span>Editing <strong>{data.expenses.find((row) => row.id === form.id)?.productName}</strong> · quantity and value stay unchanged</span></div><div className="form-grid"><label>Supplier<input value={form.supplier} onChange={(e) => setField('supplier', e.target.value)} /></label><label>Date<input type="date" value={form.date} onChange={(e) => setField('date', e.target.value)} /></label><label className="span-two">Note<textarea rows={3} value={form.note} onChange={(e) => setField('note', e.target.value)} /></label></div><div className="modal-footer"><span /><div><button type="button" className="btn btn-quiet" onClick={onClose}>Cancel</button><button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Saving…' : 'Save changes'}</button></div></div></form>}
+    {modal === 'delete' && <div className="confirm-delete"><div className="delete-warning"><AlertTriangle size={20} /></div><p>This removes the expense entry and adjusts the matching inventory balance. This can't be undone.</p>{!isAdmin && <span className="form-error">Only Admins can delete expenses.</span>}<div className="modal-footer"><span /><div><button className="btn btn-quiet" onClick={onClose}>Keep expense</button><button className="btn btn-danger" onClick={onDelete} disabled={busy || !isAdmin}>{busy ? 'Deleting…' : 'Delete expense'}</button></div></div></div>}
+    </section></div>;
+}
+
+export default App;
