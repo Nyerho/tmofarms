@@ -22,3 +22,5 @@ Starter security policies are in `firestore.rules` and `storage.rules`; `firebas
 ## Deploy to Vercel
 
 Import this project into Vercel. Framework preset: **Vite**; build command: `pnpm build` (or `npm run build`); output directory: `dist`. Add the Firebase `VITE_FIREBASE_*` environment variables under Vercel Project Settings → Environment Variables and redeploy. `vercel.json` includes an SPA rewrite so app routes refresh correctly.
+
+`VITE_FIREBASE_MEASUREMENT_ID` is optional; set it to enable Firebase Analytics in supported browsers. The Firebase web configuration is delivered to the browser, so protect Firestore and Storage with the included rules and configure Authentication and authorized domains in Firebase Console.

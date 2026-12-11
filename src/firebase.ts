@@ -1,4 +1,5 @@
 import { initializeApp, getApps } from 'firebase/app';
+import { getAnalytics, isSupported } from 'firebase/analytics';
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth';
 import { collection, doc, getDoc, getDocs, getFirestore, limit, query, runTransaction, setDoc, where, writeBatch } from 'firebase/firestore';
 import { getDownloadURL, getStorage, ref, uploadBytes } from 'firebase/storage';
@@ -14,9 +15,15 @@ const config = {
   storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET,
   messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID,
   appId: env.VITE_FIREBASE_APP_ID,
+  ...(env.VITE_FIREBASE_MEASUREMENT_ID ? { measurementId: env.VITE_FIREBASE_MEASUREMENT_ID } : {}),
 };
-export const firebaseReady = Object.values(config).every(Boolean);
+export const firebaseReady = [config.apiKey, config.authDomain, config.projectId, config.storageBucket, config.messagingSenderId, config.appId].every(Boolean);
 const app = firebaseReady ? (getApps()[0] ?? initializeApp(config)) : null;
+if (app && config.measurementId && typeof window !== 'undefined') {
+  void isSupported().then((supported) => {
+    if (supported) getAnalytics(app);
+  }).catch(() => undefined);
+}
 export const auth = app ? getAuth(app) : null;
 export const db = app ? getFirestore(app) : null;
 export const storage = app ? getStorage(app) : null;

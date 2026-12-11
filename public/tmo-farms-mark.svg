@@ -1,8 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title">
-  <title id="title">TMO Farms placeholder mark</title>
-  <rect width="512" height="512" rx="112" fill="#0e3b2e"/>
-  <circle cx="256" cy="225" r="112" fill="#facc15"/>
-  <path d="M256 131c-38 52-70 87-70 128a70 70 0 0 0 140 0c0-41-32-76-70-128Z" fill="#fffdf6"/>
-  <path d="M214 246c12-11 27-17 42-17 23 0 43 13 55 32" fill="none" stroke="#22c55e" stroke-width="12" stroke-linecap="round"/>
-  <text x="256" y="414" text-anchor="middle" fill="#ffffff" font-family="Arial,sans-serif" font-size="40" font-weight="700" letter-spacing="7">TMO FARMS</text>
-</svg>
