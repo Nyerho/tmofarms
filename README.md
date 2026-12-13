@@ -1,6 +1,6 @@
 # TMO Farms — Poultry Farm Logbook
 
-Mobile-first farm operations app built with React, Vite, Tailwind CSS, Firebase-ready services, Recharts, Tesseract.js, jsPDF and SheetJS.
+Mobile-first farm operations app built with React, Vite, Firebase Authentication, Cloud Firestore, Cloud Storage, Recharts, Tesseract.js, jsPDF and SheetJS.
 
 ## Run locally
 
@@ -9,18 +9,20 @@ pnpm install
 pnpm dev
 ```
 
-Without Firebase environment variables the app runs in local demo mode and keeps edits in browser `localStorage`. Demo sign-in: **owner@tmofarms.com / farm2025**. Use **worker@tmofarms.com / farm2025** to preview worker permissions. These demo credentials are only for local mode.
+The app requires Firebase configuration to sign in or access farm data. Without the required `VITE_FIREBASE_*` values, sign-in is disabled and the app shows no farm records. The app does not create or display demo records and does not persist farm records in browser storage.
 
-## Firebase setup
+## Firebase production setup
 
-Create a Firebase Web app, enable Email/Password in Authentication, create Firestore and Storage, then set the `VITE_FIREBASE_*` variables from `.env.example` in your local environment or Vercel Project Settings. Never commit a real `.env` file. Create a `users/{uid}` profile document for every signed-in user with `name` and `role` (`Admin` or `Worker`). **Set up the first Admin profile in the Firebase Console before deploying the supplied rules**; client-side role controls are not a security boundary.
+1. Create a Firebase Web app, enable Email/Password in Authentication, and create Firestore and Storage.
+2. Set the required variables from `.env.example` in the local environment or the hosting provider. `VITE_FIREBASE_MEASUREMENT_ID` is optional and enables Analytics in supported browsers. Never commit `.env` files, service-account keys, or other server credentials.
+3. Create the first account in Firebase Authentication. In Firestore Console or with a trusted Admin SDK tool, create `users/{uid}` for that account with a `name` and `role: "Admin"`. Add each worker with a matching Auth UID and `role: "Worker"`. The application denies access to accounts without a valid role profile.
+4. Add the deployed site's domain to Firebase Authentication's authorized domains. Review the Firebase API key's allowed APIs and HTTP referrers in Google Cloud Console.
+5. Review and deploy the included rules with `firebase deploy --only firestore:rules,storage`. The rules require authenticated farm-member profiles, reserve record deletion for Admin, enforce non-negative inventory, and limit receipt uploads to authenticated image files under 10 MB. Test the rules with the Firebase Emulator Suite before using live farm data.
 
-If all farm collections are empty at first sign-in, the app seeds the requested sample records (Batch 1, Starter Feed, and related sample expenses) into Firestore. Remove those sample records when ready to enter live farm data. Collections used: `expenses`, `inventory`, `batches`, and `usage`; receipt uploads are stored under `receipts/{uid}/`.
-
-Starter security policies are in `firestore.rules` and `storage.rules`; `firebase.json` points the Firebase CLI at those files. Review and deploy them with `firebase deploy --only firestore:rules,storage`. They require Firestore role profiles, restrict record access to `Admin` and `Worker`, reserve deletion for Admin, enforce non-negative inventory, and limit receipts to authenticated image uploads under 10 MB. Review the policies for your own farm operations before production use.
+Collections used by the app are `expenses`, `inventory`, `batches`, and `usage`; receipts are stored under `receipts/{uid}/`. A new or empty farm starts with empty collections. This app will not seed sample data or import an old browser-local demo snapshot into Firestore.
 
 ## Deploy to Vercel
 
-Import this project into Vercel. Framework preset: **Vite**; build command: `pnpm build` (or `npm run build`); output directory: `dist`. Add the Firebase `VITE_FIREBASE_*` environment variables under Vercel Project Settings → Environment Variables and redeploy. `vercel.json` includes an SPA rewrite so app routes refresh correctly.
+Import the private GitHub repository into a new Vercel project. Use the **Vite** framework preset, build command `pnpm build`, and output directory `dist`. Add the required Firebase `VITE_*` variables under Project Settings → Environment Variables for the environments you deploy, then redeploy. `vercel.json` includes an SPA rewrite so app routes refresh correctly.
 
-`VITE_FIREBASE_MEASUREMENT_ID` is optional; set it to enable Firebase Analytics in supported browsers. The Firebase web configuration is delivered to the browser, so protect Firestore and Storage with the included rules and configure Authentication and authorized domains in Firebase Console.
+The Firebase web configuration is delivered to the browser and is not a server secret. Protect user data with Authentication, Firestore and Storage rules, and authorized domains; never put Admin SDK credentials in client-side variables.

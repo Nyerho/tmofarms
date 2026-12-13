@@ -1,10 +1,10 @@
 import { initializeApp, getApps } from 'firebase/app';
 import { getAnalytics, isSupported } from 'firebase/analytics';
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth';
-import { collection, doc, getDoc, getDocs, getFirestore, limit, query, runTransaction, setDoc, where, writeBatch } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, getFirestore, limit, query, runTransaction, setDoc, where } from 'firebase/firestore';
 import { getDownloadURL, getStorage, ref, uploadBytes } from 'firebase/storage';
 import type { Expense, FarmSnapshot, FarmUser, InventoryItem, Usage } from './data';
-import { demoSnapshot, newId } from './data';
+import { emptySnapshot, newId } from './data';
 import { inventoryIdFor } from './farmLogic';
 
 const env = import.meta.env;
@@ -32,39 +32,48 @@ export const loginWithFirebase = async (email: string, password: string): Promis
   if (!auth || !db) throw new Error('Firebase is not configured yet.');
   const credential = await signInWithEmailAndPassword(auth, email, password);
   const profile = await getDoc(doc(db, 'users', credential.user.uid));
-  const saved = profile.exists() ? profile.data() : {};
-  const role = saved.role === 'Worker' ? 'Worker' : 'Admin';
-  return { email: credential.user.email ?? email, name: saved.name || email.split('@')[0], role, uid: credential.user.uid };
+  if (!profile.exists()) {
+    await signOut(auth).catch(() => undefined);
+    throw new Error('Your account has no farm profile. Ask an administrator to configure your access.');
+  }
+  const saved = profile.data();
+  if (saved.role !== 'Admin' && saved.role !== 'Worker') {
+    await signOut(auth).catch(() => undefined);
+    throw new Error('Your farm account has no valid role. Ask an administrator to review your access.');
+  }
+  const role = saved.role as FarmUser['role'];
+  return { email: credential.user.email ?? email, name: typeof saved.name === 'string' && saved.name.trim() ? saved.name.trim() : email.split('@')[0], role, uid: credential.user.uid };
 };
 export const logoutFirebase = async () => { if (auth) await signOut(auth); };
 export const subscribeAuth = (callback: (user: FarmUser | null) => void) => auth ? onAuthStateChanged(auth, async (user) => {
   if (!user) { callback(null); return; }
   try {
     const profile = await getDoc(doc(db!, 'users', user.uid));
-    const data = profile.exists() ? profile.data() : {};
-    callback({ email: user.email ?? '', name: data.name || user.email?.split('@')[0] || 'Farm user', role: data.role === 'Worker' ? 'Worker' : 'Admin', uid: user.uid });
-  } catch { callback({ email: user.email ?? '', name: user.email?.split('@')[0] ?? 'Farm user', role: 'Admin', uid: user.uid }); }
+    if (!profile.exists()) {
+      await signOut(auth!).catch(() => undefined);
+      callback(null);
+      return;
+    }
+    const data = profile.data();
+    if (data.role !== 'Admin' && data.role !== 'Worker') {
+      await signOut(auth!).catch(() => undefined);
+      callback(null);
+      return;
+    }
+    callback({ email: user.email ?? '', name: typeof data.name === 'string' && data.name.trim() ? data.name.trim() : user.email?.split('@')[0] || 'Farm user', role: data.role as FarmUser['role'], uid: user.uid });
+  } catch { callback(null); }
 }) : () => undefined;
 
 export const loadCloudSnapshot = async (): Promise<FarmSnapshot> => {
-  if (!db) return demoSnapshot();
+  if (!db) return emptySnapshot();
   const names = ['expenses', 'inventory', 'batches', 'usage'] as const;
   const sets = await Promise.all(names.map((name) => getDocs(collection(db!, name))));
   const rows = sets.map((snapshot) => snapshot.docs.map((item) => ({ id: item.id, ...item.data() })));
-  if (rows.every((items) => items.length === 0)) {
-    const demo = demoSnapshot();
-    const seed = writeBatch(db!);
-    for (const item of demo.expenses) seed.set(doc(db!, 'expenses', item.id), item);
-    for (const item of demo.inventory) seed.set(doc(db!, 'inventory', item.id), item);
-    for (const item of demo.batches) seed.set(doc(db!, 'batches', item.id), item);
-    await seed.commit();
-    return demo;
-  }
   return { expenses: rows[0] as Expense[], inventory: rows[1] as InventoryItem[], batches: rows[2] as FarmSnapshot['batches'], usage: rows[3] as Usage[] };
 };
 const userPath = (uid?: string) => uid || 'local-user';
 export const createCloudExpense = async (expense: Expense, uid?: string, file?: File): Promise<Expense> => {
-  if (!db) return expense;
+  if (!db) throw new Error('Firebase is not configured; this record was not saved.');
   let receiptImageUrl = expense.receiptImageUrl;
   if (file && storage) {
     const fileRef = ref(storage, `receipts/${userPath(uid)}/${expense.id}-${file.name}`);
@@ -91,7 +100,7 @@ export const createCloudExpense = async (expense: Expense, uid?: string, file?: 
   return { ...expense, receiptImageUrl };
 };
 export const createCloudUsage = async (usage: Usage, uid?: string): Promise<void> => {
-  if (!db) return;
+  if (!db) throw new Error('Firebase is not configured; this record was not saved.');
   const inventoryRef = doc(db, 'inventory', usage.inventoryId);
   const usageRef = doc(db, 'usage', usage.id);
   await runTransaction(db, async (transaction) => {
@@ -103,10 +112,16 @@ export const createCloudUsage = async (usage: Usage, uid?: string): Promise<void
     transaction.set(usageRef, { ...usage, createdBy: uid || 'local-user' });
   });
 };
-export const createCloudBatch = async (batch: FarmSnapshot['batches'][number]) => { if (db) await setDoc(doc(db, 'batches', batch.id), batch); };
-export const updateCloudExpense = async (expense: Expense) => { if (db) await setDoc(doc(db, 'expenses', expense.id), expense); };
+export const createCloudBatch = async (batch: FarmSnapshot['batches'][number]) => {
+  if (!db) throw new Error('Firebase is not configured; this record was not saved.');
+  await setDoc(doc(db, 'batches', batch.id), batch);
+};
+export const updateCloudExpense = async (expense: Expense) => {
+  if (!db) throw new Error('Firebase is not configured; this record was not saved.');
+  await setDoc(doc(db, 'expenses', expense.id), expense);
+};
 export const addCloudStock = async (item: InventoryItem, quantity: number) => {
-  if (!db) return;
+  if (!db) throw new Error('Firebase is not configured; this record was not saved.');
   await runTransaction(db, async (transaction) => {
     const itemRef = doc(db!, 'inventory', item.id);
     const snapshot = await transaction.get(itemRef);
@@ -115,7 +130,7 @@ export const addCloudStock = async (item: InventoryItem, quantity: number) => {
   });
 };
 export const deleteCloudExpense = async (expense: Expense, inventoryId?: string) => {
-  if (!db) return;
+  if (!db) throw new Error('Firebase is not configured; this record was not saved.');
   const expenseRef = doc(db, 'expenses', expense.id);
   await runTransaction(db, async (transaction) => {
     if (inventoryId) {
