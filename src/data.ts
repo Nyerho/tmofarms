@@ -33,9 +33,29 @@ export interface Batch {
   batchName: string;
   type: BatchType;
   totalChicks: number;
+  deadChicks?: number;
   startDate: string;
   status: BatchStatus;
   notes: string;
+}
+export interface LabourLog {
+  id: string;
+  date: string;
+  workerName: string;
+  task: string;
+  hours: number;
+  batchId: string;
+  note?: string;
+  createdBy: string;
+}
+export interface MortalityLog {
+  id: string;
+  date: string;
+  batchId: string;
+  quantity: number;
+  cause: string;
+  note?: string;
+  createdBy: string;
 }
 export interface Usage {
   id: string;
@@ -51,6 +71,8 @@ export interface FarmSnapshot {
   inventory: InventoryItem[];
   batches: Batch[];
   usage: Usage[];
+  labour: LabourLog[];
+  mortality: MortalityLog[];
 }
 export type FarmUser = { email: string; name: string; role: 'Admin'; uid?: string };
 export const CATEGORIES: ExpenseCategory[] = ['Feed', 'Drugs/Vaccines', 'Day-Old Chicks', 'Equipment', 'Labour', 'Others'];
@@ -61,4 +83,4 @@ export const newId = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-$
 export const money = (value: number) => new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN', maximumFractionDigits: 0 }).format(value || 0);
 export const shortDate = (value: string) => value ? new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).format(new Date(`${value.slice(0, 10)}T12:00:00`)) : '—';
 export const dateLabel = (value: string) => new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric' }).format(new Date(`${value}T12:00:00`));
-export const emptySnapshot = (): FarmSnapshot => ({ expenses: [], inventory: [], batches: [], usage: [] });
+export const emptySnapshot = (): FarmSnapshot => ({ expenses: [], inventory: [], batches: [], usage: [], labour: [], mortality: [] });

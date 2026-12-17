@@ -7,3 +7,11 @@
 - Profile display name may be stored as `name` or `displayName`; if absent, the app uses the email prefix.
 - Provision Admin profile documents through the Firebase Console or a trusted Admin SDK. The client must not be able to grant Admin membership.
 - Firestore farm collections and Firebase Storage receipts are restricted to authenticated accounts present in `admins/{uid}`. Non-admin Firebase accounts are denied access.
+
+## Farm logs
+
+- The Farm Logs workspace has separate Labour and Mortality records, stored in Firestore collections named `labour` and `mortality`.
+- Labour entries record worker/crew, task, date, hours, optional batch, and notes. Labour payment amounts remain in the Expenses log under the existing Labour category to avoid double-counting farm costs; Labour-category expenses do not create inventory stock.
+- Mortality entries record date, active batch, whole-number bird count, cause, and optional notes. Saving one atomically increments `batches/{batchId}.deadChicks`; remaining birds are `totalChicks - deadChicks` and cannot fall below zero.
+- Existing batches without a `deadChicks` field are treated as having no recorded losses. Only active batches accept new mortality records.
+- Dashboard and batch views use remaining birds for current flock counts, while preserving the original chicks-placed count.

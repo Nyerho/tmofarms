@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { applyExpenseToInventory, applyUsageToInventory, calculateExpenseTotal } from './farmLogic';
-import type { Expense, InventoryItem } from './data';
+import { applyExpenseToInventory, applyMortalityToBatch, applyUsageToInventory, calculateExpenseTotal, remainingBirds } from './farmLogic';
+import type { Batch, Expense, InventoryItem } from './data';
 
 const inventory: InventoryItem[] = [{ id: 'feed', productName: 'Starter Feed', category: 'Feed', currentStock: 20, unit: 'bags', lowStockLevel: 5, lastUpdated: '2026-12-10' }];
 const expense: Expense = { id: 'expense', productName: 'Starter Feed', category: 'Feed', quantity: 3, unit: 'bags', price: 18500, total: 55500, supplier: 'Feed Co.', date: '2026-12-11', batchId: 'batch-1', createdBy: 'Admin' };
+const batch: Batch = { id: 'batch-1', batchName: 'Batch 1', type: 'Broiler', totalChicks: 100, startDate: '2026-12-01', status: 'Active', notes: '' };
 
 describe('farm stock rules', () => {
   it('calculates total as quantity multiplied by unit price', () => {
@@ -20,9 +21,25 @@ describe('farm stock rules', () => {
     expect(updated).toHaveLength(1);
     expect(updated[0]).toMatchObject({ productName: 'Vitamin Mix', currentStock: 4, unit: 'pcs', category: 'Drugs/Vaccines' });
   });
+  it('does not create inventory stock for a Labour expense', () => {
+    expect(applyExpenseToInventory([], { ...expense, productName: 'Worker wages', category: 'Labour', unit: 'pcs' })).toEqual([]);
+  });
   it('deducts usage and refuses to let stock go below zero', () => {
     expect(applyUsageToInventory(inventory, 'feed', 7, '2026-12-11')[0].currentStock).toBe(13);
     expect(() => applyUsageToInventory(inventory, 'feed', 21, '2026-12-11')).toThrow('Only 20 bags available in stock.');
     expect(() => applyUsageToInventory(inventory, 'feed', 0, '2026-12-11')).toThrow('greater than zero');
+  });
+  it('treats all birds as alive for older batches without a mortality counter', () => {
+    expect(remainingBirds(batch)).toBe(100);
+  });
+  it('updates the mortality counter and remaining bird count', () => {
+    const updated = applyMortalityToBatch(batch, 4);
+    expect(updated.deadChicks).toBe(4);
+    expect(remainingBirds(updated)).toBe(96);
+  });
+  it('rejects fractional, zero, negative, or excessive mortality entries', () => {
+    expect(() => applyMortalityToBatch(batch, 1.5)).toThrow('whole number');
+    expect(() => applyMortalityToBatch(batch, 0)).toThrow('whole number');
+    expect(() => applyMortalityToBatch(batch, 101)).toThrow('Only 100 birds remain');
   });
 });

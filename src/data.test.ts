@@ -2,12 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { emptySnapshot } from './data';
 
 describe('new farm data', () => {
-  it('starts with no sample expenses, inventory, batches, or usage', () => {
+  it('starts with no sample expenses, inventory, batches, usage, labour, or mortality records', () => {
     expect(emptySnapshot()).toEqual({
       expenses: [],
       inventory: [],
       batches: [],
       usage: [],
+      labour: [],
+      mortality: [],
     });
   });
 });

@@ -3,9 +3,9 @@ import { getAnalytics, isSupported } from 'firebase/analytics';
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth';
 import { collection, doc, getDoc, getDocs, getFirestore, limit, query, runTransaction, setDoc, where } from 'firebase/firestore';
 import { getDownloadURL, getStorage, ref, uploadBytes } from 'firebase/storage';
-import type { Expense, FarmSnapshot, FarmUser, InventoryItem, Usage } from './data';
+import type { Batch, Expense, FarmSnapshot, FarmUser, InventoryItem, LabourLog, MortalityLog, Usage } from './data';
 import { emptySnapshot, newId } from './data';
-import { inventoryIdFor } from './farmLogic';
+import { applyMortalityToBatch, inventoryIdFor } from './farmLogic';
 
 const env = import.meta.env;
 const config = {
@@ -68,10 +68,10 @@ export const subscribeAuth = (callback: (user: FarmUser | null) => void) => auth
 
 export const loadCloudSnapshot = async (): Promise<FarmSnapshot> => {
   if (!db) return emptySnapshot();
-  const names = ['expenses', 'inventory', 'batches', 'usage'] as const;
+  const names = ['expenses', 'inventory', 'batches', 'usage', 'labour', 'mortality'] as const;
   const sets = await Promise.all(names.map((name) => getDocs(collection(db!, name))));
   const rows = sets.map((snapshot) => snapshot.docs.map((item) => ({ id: item.id, ...item.data() })));
-  return { expenses: rows[0] as Expense[], inventory: rows[1] as InventoryItem[], batches: rows[2] as FarmSnapshot['batches'], usage: rows[3] as Usage[] };
+  return { expenses: rows[0] as Expense[], inventory: rows[1] as InventoryItem[], batches: rows[2] as Batch[], usage: rows[3] as Usage[], labour: rows[4] as LabourLog[], mortality: rows[5] as MortalityLog[] };
 };
 const userPath = (uid?: string) => uid || 'local-user';
 export const createCloudExpense = async (expense: Expense, uid?: string, file?: File): Promise<Expense> => {
@@ -81,6 +81,11 @@ export const createCloudExpense = async (expense: Expense, uid?: string, file?: 
     const fileRef = ref(storage, `receipts/${userPath(uid)}/${expense.id}-${file.name}`);
     await uploadBytes(fileRef, file);
     receiptImageUrl = await getDownloadURL(fileRef);
+  }
+  if (expense.category === 'Labour') {
+    const expenseRef = doc(db, 'expenses', expense.id);
+    await setDoc(expenseRef, { ...expense, receiptImageUrl, createdBy: uid || expense.createdBy });
+    return { ...expense, receiptImageUrl };
   }
   const inventoryQuery = query(collection(db, 'inventory'), where('productNameKey', '==', expense.productName.trim().toLowerCase()), limit(1));
   let inventoryMatches = await getDocs(inventoryQuery);
@@ -117,6 +122,25 @@ export const createCloudUsage = async (usage: Usage, uid?: string): Promise<void
 export const createCloudBatch = async (batch: FarmSnapshot['batches'][number]) => {
   if (!db) throw new Error('Firebase is not configured; this record was not saved.');
   await setDoc(doc(db, 'batches', batch.id), batch);
+};
+export const createCloudLabour = async (entry: LabourLog) => {
+  if (!db) throw new Error('Firebase is not configured; this record was not saved.');
+  await setDoc(doc(db, 'labour', entry.id), entry);
+};
+export const createCloudMortality = async (entry: MortalityLog): Promise<Batch> => {
+  if (!db) throw new Error('Firebase is not configured; this record was not saved.');
+  const batchRef = doc(db, 'batches', entry.batchId);
+  const mortalityRef = doc(db, 'mortality', entry.id);
+  return runTransaction(db, async (transaction) => {
+    const batchSnapshot = await transaction.get(batchRef);
+    if (!batchSnapshot.exists()) throw new Error('This batch no longer exists.');
+    const currentBatch = { id: batchSnapshot.id, ...batchSnapshot.data() } as Batch;
+    if (currentBatch.status !== 'Active') throw new Error('Mortality can only be recorded for an active batch.');
+    const updatedBatch = applyMortalityToBatch(currentBatch, entry.quantity);
+    transaction.update(batchRef, { deadChicks: updatedBatch.deadChicks });
+    transaction.set(mortalityRef, entry);
+    return updatedBatch;
+  });
 };
 export const updateCloudExpense = async (expense: Expense) => {
   if (!db) throw new Error('Firebase is not configured; this record was not saved.');

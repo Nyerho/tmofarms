@@ -19,7 +19,7 @@ The app requires Firebase configuration to sign in or access farm data. Without 
 4. Add the deployed site's domain to Firebase Authentication's authorized domains. Review the Firebase API key's allowed APIs and HTTP referrers in Google Cloud Console.
 5. Review and deploy the included rules with `firebase deploy --only firestore:rules,storage`. The rules require an authenticated UID with an `admins/{uid}` document for all farm data and receipt access, enforce non-negative inventory, and limit receipt uploads to image files under 10 MB. Test the rules with the Firebase Emulator Suite before using live farm data.
 
-Collections used by the app are `expenses`, `inventory`, `batches`, and `usage`; receipts are stored under `receipts/{uid}/`. A new or empty farm starts with empty collections. This app will not seed sample data or import an old browser-local demo snapshot into Firestore.
+Collections used by the app are `expenses`, `inventory`, `batches`, `usage`, `labour`, and `mortality`; receipts are stored under `receipts/{uid}/`. Publish the updated Firestore rules so both new log collections are admin-only. Labour logs record workers, tasks, and hours; record labour pay in Expenses under the Labour category to keep financial reports accurate. Mortality records atomically update each batch's `deadChicks` count, which is subtracted from chicks placed to display birds remaining. A new or empty farm starts with empty collections. This app will not seed sample data or import an old browser-local demo snapshot into Firestore.
 
 ## Deploy to Vercel
 

@@ -29,5 +29,11 @@ service cloud.firestore {
       allow read, create, update: if isAdmin();
       allow delete: if isAdmin();
     }
+    match /labour/{entryId} {
+      allow read, create, update, delete: if isAdmin();
+    }
+    match /mortality/{entryId} {
+      allow read, create, update, delete: if isAdmin();
+    }
   }
 }
