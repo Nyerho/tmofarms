@@ -82,10 +82,11 @@ export const createCloudExpense = async (expense: Expense, uid?: string, file?: 
     await uploadBytes(fileRef, file);
     receiptImageUrl = await getDownloadURL(fileRef);
   }
+  const savedExpense = { ...expense, ...(receiptImageUrl ? { receiptImageUrl } : {}) };
   if (expense.category === 'Labour') {
     const expenseRef = doc(db, 'expenses', expense.id);
-    await setDoc(expenseRef, { ...expense, receiptImageUrl, createdBy: uid || expense.createdBy });
-    return { ...expense, receiptImageUrl };
+    await setDoc(expenseRef, { ...savedExpense, createdBy: uid || expense.createdBy });
+    return savedExpense;
   }
   const inventoryQuery = query(collection(db, 'inventory'), where('productNameKey', '==', expense.productName.trim().toLowerCase()), limit(1));
   let inventoryMatches = await getDocs(inventoryQuery);
@@ -102,9 +103,9 @@ export const createCloudExpense = async (expense: Expense, uid?: string, file?: 
     } else {
       transaction.set(invRef, { productName: expense.productName, productNameKey: expense.productName.trim().toLowerCase(), category: expense.category, currentStock: expense.quantity, unit: expense.unit, lowStockLevel: Math.max(1, Math.ceil(expense.quantity * 0.2)), lastUpdated: expense.date });
     }
-    transaction.set(expenseRef, { ...expense, receiptImageUrl, createdBy: uid || expense.createdBy });
+    transaction.set(expenseRef, { ...savedExpense, createdBy: uid || expense.createdBy });
   });
-  return { ...expense, receiptImageUrl };
+  return savedExpense;
 };
 export const createCloudUsage = async (usage: Usage, uid?: string): Promise<void> => {
   if (!db) throw new Error('Firebase is not configured; this record was not saved.');
