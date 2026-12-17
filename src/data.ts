@@ -52,7 +52,7 @@ export interface FarmSnapshot {
   batches: Batch[];
   usage: Usage[];
 }
-export type FarmUser = { email: string; name: string; role: 'Admin' | 'Worker'; uid?: string };
+export type FarmUser = { email: string; name: string; role: 'Admin'; uid?: string };
 export const CATEGORIES: ExpenseCategory[] = ['Feed', 'Drugs/Vaccines', 'Day-Old Chicks', 'Equipment', 'Labour', 'Others'];
 export const UNITS: Unit[] = ['bags', 'pcs', 'litres', 'crates'];
 export const todayISO = () => new Date().toISOString().slice(0, 10);

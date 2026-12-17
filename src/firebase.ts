@@ -28,40 +28,42 @@ export const auth = app ? getAuth(app) : null;
 export const db = app ? getFirestore(app) : null;
 export const storage = app ? getStorage(app) : null;
 
+const adminUser = (email: string, uid: string, profile: Record<string, unknown>): FarmUser => ({
+  email,
+  name: typeof profile.name === 'string' && profile.name.trim()
+    ? profile.name.trim()
+    : typeof profile.displayName === 'string' && profile.displayName.trim()
+      ? profile.displayName.trim()
+      : email.split('@')[0],
+  role: 'Admin',
+  uid,
+});
+
 export const loginWithFirebase = async (email: string, password: string): Promise<FarmUser> => {
   if (!auth || !db) throw new Error('Firebase is not configured yet.');
   const credential = await signInWithEmailAndPassword(auth, email, password);
-  const profile = await getDoc(doc(db, 'users', credential.user.uid));
+  const profile = await getDoc(doc(db, 'admins', credential.user.uid));
   if (!profile.exists()) {
     await signOut(auth).catch(() => undefined);
-    throw new Error('Your account has no farm profile. Ask an administrator to configure your access.');
+    throw new Error('No admin profile was found for your signed-in account. Add a Firestore document in the admins collection whose ID matches this account’s Firebase Auth UID.');
   }
-  const saved = profile.data();
-  if (saved.role !== 'Admin' && saved.role !== 'Worker') {
-    await signOut(auth).catch(() => undefined);
-    throw new Error('Your farm account has no valid role. Ask an administrator to review your access.');
-  }
-  const role = saved.role as FarmUser['role'];
-  return { email: credential.user.email ?? email, name: typeof saved.name === 'string' && saved.name.trim() ? saved.name.trim() : email.split('@')[0], role, uid: credential.user.uid };
+  return adminUser(credential.user.email ?? email, credential.user.uid, profile.data());
 };
 export const logoutFirebase = async () => { if (auth) await signOut(auth); };
 export const subscribeAuth = (callback: (user: FarmUser | null) => void) => auth ? onAuthStateChanged(auth, async (user) => {
   if (!user) { callback(null); return; }
   try {
-    const profile = await getDoc(doc(db!, 'users', user.uid));
+    const profile = await getDoc(doc(db!, 'admins', user.uid));
     if (!profile.exists()) {
       await signOut(auth!).catch(() => undefined);
       callback(null);
       return;
     }
-    const data = profile.data();
-    if (data.role !== 'Admin' && data.role !== 'Worker') {
-      await signOut(auth!).catch(() => undefined);
-      callback(null);
-      return;
-    }
-    callback({ email: user.email ?? '', name: typeof data.name === 'string' && data.name.trim() ? data.name.trim() : user.email?.split('@')[0] || 'Farm user', role: data.role as FarmUser['role'], uid: user.uid });
-  } catch { callback(null); }
+    callback(adminUser(user.email ?? '', user.uid, profile.data()));
+  } catch {
+    await signOut(auth!).catch(() => undefined);
+    callback(null);
+  }
 }) : () => undefined;
 
 export const loadCloudSnapshot = async (): Promise<FarmSnapshot> => {
