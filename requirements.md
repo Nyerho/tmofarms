@@ -15,3 +15,8 @@
 - Mortality entries record date, active batch, whole-number bird count, cause, and optional notes. Saving one atomically increments `batches/{batchId}.deadChicks`; remaining birds are `totalChicks - deadChicks` and cannot fall below zero.
 - Existing batches without a `deadChicks` field are treated as having no recorded losses. Only active batches accept new mortality records.
 - Dashboard and batch views use remaining birds for current flock counts, while preserving the original chicks-placed count.
+
+## Expense categories
+
+- External heat-source expenses are recorded under a dedicated `External Heat Source` category with Charcoal and Gas as the product choices.
+- Charcoal is measured in bags and priced per bag; Gas is measured in kilograms and priced per kg. The expense total is quantity multiplied by that unit price.
