@@ -3,6 +3,12 @@ import type { Batch, Expense, InventoryItem } from './data';
 export const calculateExpenseTotal = (quantity: number, pricePerUnit: number) => Number(quantity) * Number(pricePerUnit);
 export const inventoryIdFor = (name: string) => `item-${name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'new'}`;
 
+export const addStockToInventory = (item: InventoryItem, quantity: number, date: string): InventoryItem => ({
+  ...item,
+  currentStock: item.currentStock + quantity,
+  lastUpdated: date,
+});
+
 export function applyExpenseToInventory(items: InventoryItem[], expense: Expense): InventoryItem[] {
   if (expense.category === 'Labour') return items;
   const found = items.find((item) => item.productName.trim().toLowerCase() === expense.productName.trim().toLowerCase());

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyExpenseToInventory, applyMortalityToBatch, applyUsageToInventory, calculateExpenseTotal, remainingBirds } from './farmLogic';
+import { addStockToInventory, applyExpenseToInventory, applyMortalityToBatch, applyUsageToInventory, calculateExpenseTotal, remainingBirds } from './farmLogic';
 import type { Batch, Expense, InventoryItem } from './data';
 
 const inventory: InventoryItem[] = [{ id: 'feed', productName: 'Starter Feed', category: 'Feed', currentStock: 20, unit: 'bags', lowStockLevel: 5, lastUpdated: '2026-12-10' }];
@@ -7,6 +7,9 @@ const expense: Expense = { id: 'expense', productName: 'Starter Feed', category:
 const batch: Batch = { id: 'batch-1', batchName: 'Batch 1', type: 'Broiler', totalChicks: 100, startDate: '2026-12-01', status: 'Active', notes: '' };
 
 describe('farm stock rules', () => {
+  it('adds stock while retaining a user-entered historical addition date', () => {
+    expect(addStockToInventory(inventory[0], 5, '2026-10-02')).toMatchObject({ currentStock: 25, lastUpdated: '2026-10-02' });
+  });
   it('calculates total as quantity multiplied by unit price', () => {
     expect(calculateExpenseTotal(3, 18500)).toBe(55500);
   });

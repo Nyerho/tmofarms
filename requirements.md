@@ -20,3 +20,10 @@
 
 - External heat-source expenses are recorded under a dedicated `External Heat Source` category with Charcoal and Gas as the product choices.
 - Charcoal is measured in bags and priced per bag; Gas is measured in kilograms and priced per kg. The expense total is quantity multiplied by that unit price.
+
+## Historical records and data clearing
+
+- Admins can enter historical dates for expenses, stock additions, inventory usage, batch start dates, labour logs, and mortality logs. Expense dates may also be edited later.
+- Admin-only Settings controls clear Expenses, Inventory, Batches, Usage, Labour, or Mortality independently, with an explicit typed confirmation; a separate typed confirmation clears all farm records.
+- Clearing Mortality resets all batch `deadChicks` counters to zero. Clearing Expenses also removes receipt image files but does not alter the existing inventory balance snapshot. Clearing Usage deletes usage history but does not alter current stock. Clearing Inventory leaves usage history; clearing Batches leaves expenses and logs.
+- Clearing all farm data removes all six farm collections and receipt files, but preserves `admins` documents and Firebase Authentication accounts. Farm-data deletion is not atomic across Firestore and Storage; failures are reported so an Admin can inspect and retry.

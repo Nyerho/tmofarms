@@ -1,8 +1,8 @@
 import { initializeApp, getApps } from 'firebase/app';
 import { getAnalytics, isSupported } from 'firebase/analytics';
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth';
-import { collection, doc, getDoc, getDocs, getFirestore, limit, query, runTransaction, setDoc, where } from 'firebase/firestore';
-import { getDownloadURL, getStorage, ref, uploadBytes } from 'firebase/storage';
+import { collection, doc, getDoc, getDocs, getFirestore, limit, query, runTransaction, setDoc, where, writeBatch } from 'firebase/firestore';
+import { deleteObject, getDownloadURL, getStorage, listAll, ref, uploadBytes, type StorageReference } from 'firebase/storage';
 import type { Batch, Expense, FarmSnapshot, FarmUser, InventoryItem, LabourLog, MortalityLog, Usage } from './data';
 import { emptySnapshot, newId } from './data';
 import { applyMortalityToBatch, inventoryIdFor } from './farmLogic';
@@ -168,5 +168,57 @@ export const deleteCloudExpense = async (expense: Expense, inventoryId?: string)
     transaction.delete(expenseRef);
   });
 };
+
+export type FarmDataSection = 'expenses' | 'inventory' | 'batches' | 'usage' | 'labour' | 'mortality';
+const farmSections: FarmDataSection[] = ['expenses', 'inventory', 'batches', 'usage', 'labour', 'mortality'];
+
+const verifyAdmin = async (uid?: string) => {
+  if (!auth?.currentUser || !db || !uid || auth.currentUser.uid !== uid) {
+    throw new Error('Your admin session is no longer valid. Sign in again before clearing farm data.');
+  }
+  const profile = await getDoc(doc(db, 'admins', uid));
+  if (!profile.exists()) throw new Error('Admin access is required to clear farm data.');
+};
+
+const deleteDocuments = async (section: FarmDataSection) => {
+  const snapshot = await getDocs(collection(db!, section));
+  for (let offset = 0; offset < snapshot.docs.length; offset += 450) {
+    const batch = writeBatch(db!);
+    snapshot.docs.slice(offset, offset + 450).forEach((item) => batch.delete(item.ref));
+    await batch.commit();
+  }
+};
+
+const deleteReceiptFiles = async (folder: StorageReference): Promise<void> => {
+  const listing = await listAll(folder);
+  await Promise.all(listing.items.map((item) => deleteObject(item)));
+  await Promise.all(listing.prefixes.map((prefix) => deleteReceiptFiles(prefix)));
+};
+
+const resetMortalityCounters = async () => {
+  const batches = await getDocs(collection(db!, 'batches'));
+  for (let offset = 0; offset < batches.docs.length; offset += 450) {
+    const batch = writeBatch(db!);
+    let changed = false;
+    batches.docs.slice(offset, offset + 450).forEach((item) => {
+      if (Number(item.data().deadChicks || 0) !== 0) { batch.update(item.ref, { deadChicks: 0 }); changed = true; }
+    });
+    if (changed) await batch.commit();
+  }
+};
+
+export const clearCloudFarmSection = async (section: FarmDataSection, uid?: string) => {
+  await verifyAdmin(uid);
+  if (section === 'mortality') await resetMortalityCounters();
+  if (section === 'expenses' && storage) await deleteReceiptFiles(ref(storage, 'receipts'));
+  await deleteDocuments(section);
+};
+
+export const clearCloudFarmData = async (uid?: string) => {
+  await verifyAdmin(uid);
+  if (storage) await deleteReceiptFiles(ref(storage, 'receipts'));
+  for (const section of farmSections) await deleteDocuments(section);
+};
+
 export const freshUsageId = () => newId();
 export const removeCloudAuthListener = (unsubscribe: (() => void) | undefined) => unsubscribe?.();
