@@ -24,6 +24,8 @@
 ## Historical records and data clearing
 
 - Admins can enter historical dates for expenses, stock additions, inventory usage, batch start dates, labour logs, and mortality logs. Expense dates may also be edited later.
-- Admin-only Settings controls clear Expenses, Inventory, Batches, Usage, Labour, or Mortality independently, with an explicit typed confirmation; a separate typed confirmation clears all farm records.
+- Admin-only Settings presents clear controls prominently for Expenses, Inventory, Batches, Usage, Labour, Mortality, or all farm records.
+- On the first clear action, an Admin creates a clear password of at least eight characters. Persist only a salted PBKDF2 password hash and salt in the Admin-only Firestore document `adminSettings/clearDataPassword`; require the password for every subsequent clear and provide password-change and Firebase-account-reauthenticated recovery flows.
+- Snapshot read failures remain visible with per-collection error details and a retry action. Settings displays the configured Firebase project ID so a successful empty read can be checked against the project containing existing records.
 - Clearing Mortality resets all batch `deadChicks` counters to zero. Clearing Expenses also removes receipt image files but does not alter the existing inventory balance snapshot. Clearing Usage deletes usage history but does not alter current stock. Clearing Inventory leaves usage history; clearing Batches leaves expenses and logs.
 - Clearing all farm data removes all six farm collections and receipt files, but preserves `admins` documents and Firebase Authentication accounts. Farm-data deletion is not atomic across Firestore and Storage; failures are reported so an Admin can inspect and retry.

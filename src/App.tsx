@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 're
 import {
   Activity, AlertTriangle, ArrowDownRight, ArrowUpRight, Bell, CalendarDays, Camera, Check, ChevronDown,
   ChevronLeft, ChevronRight, CircleHelp, ClipboardList, Cloud, Download, Egg, FileSpreadsheet, FileText,
-  Filter, FolderOpen, LayoutDashboard, Leaf, LogOut, Menu, MoreHorizontal, Package, Plus, Search, Settings,
+  Filter, FolderOpen, KeyRound, LayoutDashboard, Leaf, LogOut, Menu, MoreHorizontal, Package, Plus, RefreshCw, Search, Settings,
   ShieldCheck, ShoppingCart, Sprout, TrendingUp, Upload, UserRound, Wallet, Wheat, X, ChartNoAxesColumn,
 } from 'lucide-react';
 import { Bar, BarChart, CartesianGrid, Cell, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
@@ -13,7 +13,7 @@ import {
 } from './data';
 import {
   addCloudStock, clearCloudFarmData, clearCloudFarmSection, createCloudBatch, createCloudExpense, createCloudLabour, createCloudMortality, createCloudUsage, deleteCloudExpense,
-  firebaseReady, loadCloudSnapshot, loginWithFirebase, logoutFirebase, subscribeAuth, updateCloudExpense,
+  firebaseProjectId, firebaseReady, getClearPasswordConfigured, loadCloudSnapshot, loginWithFirebase, logoutFirebase, resetClearPassword, saveClearPassword, subscribeAuth, updateCloudExpense,
   type FarmDataSection,
 } from './firebase';
 import { applyExpenseToInventory, applyUsageToInventory, calculateExpenseTotal, inventoryIdFor, remainingBirds, addStockToInventory } from './farmLogic';
@@ -64,7 +64,16 @@ function App() {
   const [mobileMenu, setMobileMenu] = useState(false);
   const [receiptPreview, setReceiptPreview] = useState('');
   const [clearTarget, setClearTarget] = useState<FarmDataSection | 'all' | null>(null);
-  const [clearPhrase, setClearPhrase] = useState('');
+  const [clearPasswordInput, setClearPasswordInput] = useState('');
+  const [newClearPassword, setNewClearPassword] = useState('');
+  const [confirmClearPassword, setConfirmClearPassword] = useState('');
+  const [currentClearPassword, setCurrentClearPassword] = useState('');
+  const [clearPasswordConfigured, setClearPasswordConfigured] = useState<boolean | null>(null);
+  const [clearPasswordLoadError, setClearPasswordLoadError] = useState('');
+  const [clearPasswordMode, setClearPasswordMode] = useState<'verify' | 'setup' | 'change' | 'reset' | null>(null);
+  const [recordsError, setRecordsError] = useState('');
+  const [recordsBusy, setRecordsBusy] = useState(false);
+  const [recordsRetry, setRecordsRetry] = useState(0);
 
   useEffect(() => {
     if (!firebaseReady) {
@@ -80,16 +89,20 @@ function App() {
   useEffect(() => {
     if (!firebaseReady || !user?.uid) {
       setData(emptySnapshot());
+      setRecordsError('');
+      setRecordsBusy(false);
       return;
     }
     let active = true;
+    setRecordsBusy(true);
+    setRecordsError('');
     loadCloudSnapshot().then((cloud) => {
       if (active) setData(cloud);
-    }).catch(() => {
-      if (active) notify('Farm records could not be loaded. Check your connection and Firebase rules.');
-    });
+    }).catch((error) => {
+      if (active) setRecordsError(error instanceof Error ? error.message : 'Farm records could not be loaded.');
+    }).finally(() => { if (active) setRecordsBusy(false); });
     return () => { active = false; };
-  }, [user?.uid]);
+  }, [user?.uid, recordsRetry]);
   useEffect(() => {
     if (!toast) return;
     const timeout = window.setTimeout(() => setToast(''), 3200);
@@ -97,6 +110,18 @@ function App() {
   }, [toast]);
   useEffect(() => () => { if (receiptPreview.startsWith('blob:')) URL.revokeObjectURL(receiptPreview); }, [receiptPreview]);
   const isAdmin = user?.role === 'Admin';
+  useEffect(() => {
+    if (!isAdmin || page !== 'Settings' || !user?.uid) return;
+    let active = true;
+    setClearPasswordConfigured(null);
+    setClearPasswordLoadError('');
+    getClearPasswordConfigured(user.uid).then((configured) => {
+      if (active) setClearPasswordConfigured(configured);
+    }).catch((error) => {
+      if (active) setClearPasswordLoadError(error instanceof Error ? error.message : 'Could not check clear-password settings.');
+    });
+    return () => { active = false; };
+  }, [isAdmin, page, user?.uid]);
   const totalMonth = useMemo(() => safeSum(data.expenses.filter((row) => isSameMonth(row.date))), [data.expenses]);
   const totalToday = useMemo(() => safeSum(todayExpenses(data.expenses)), [data.expenses]);
   const feedStock = useMemo(() => data.inventory.filter((item) => item.category === 'Feed').reduce((sum, item) => sum + item.currentStock, 0), [data.inventory]);
@@ -227,17 +252,47 @@ function App() {
   };
   const clearFarmRecords = async () => {
     if (!isAdmin || !user?.uid || !clearTarget) return;
-    if (clearPhrase !== (clearTarget === 'all' ? 'CLEAR ALL' : 'CLEAR')) return;
+    if (!clearPasswordInput) return;
     setBusy(true);
     try {
-      if (clearTarget === 'all') await clearCloudFarmData(user.uid);
-      else await clearCloudFarmSection(clearTarget, user.uid);
+      if (clearTarget === 'all') await clearCloudFarmData(user.uid, clearPasswordInput);
+      else await clearCloudFarmSection(clearTarget, user.uid, clearPasswordInput);
       setData(clearTarget === 'all' ? emptySnapshot() : await loadCloudSnapshot());
       notify(clearTarget === 'all' ? 'All farm records and receipt files have been cleared. Admin access is unchanged.' : `${clearTarget[0].toUpperCase()}${clearTarget.slice(1)} records have been cleared.`);
-      setClearTarget(null); setClearPhrase('');
+      setClearTarget(null); setClearPasswordMode(null); setClearPasswordInput('');
     } catch (error) {
       notify(error instanceof Error ? error.message : 'Could not clear farm data. Check Firebase permissions and try again.');
     } finally { setBusy(false); }
+  };
+  const openClearDialog = (target: FarmDataSection | 'all' | null) => {
+    setClearTarget(target);
+    setClearPasswordInput('');
+    setNewClearPassword('');
+    setConfirmClearPassword('');
+    setCurrentClearPassword('');
+    setClearPasswordMode(target ? (clearPasswordConfigured ? 'verify' : 'setup') : null);
+  };
+  const saveFarmClearPassword = async () => {
+    if (!user?.uid) return;
+    if (newClearPassword !== confirmClearPassword) { notify('The new password entries do not match.'); return; }
+    setBusy(true);
+    try {
+      if (clearPasswordMode === 'reset') await resetClearPassword(user.uid, currentClearPassword, newClearPassword);
+      else await saveClearPassword(user.uid, newClearPassword, clearPasswordMode === 'change' ? currentClearPassword : undefined);
+      setClearPasswordConfigured(true);
+      setNewClearPassword('');
+      setConfirmClearPassword('');
+      setCurrentClearPassword('');
+      if (clearPasswordMode === 'change' || clearPasswordMode === 'reset') {
+        setClearPasswordMode(null);
+        notify(clearPasswordMode === 'reset' ? 'Clear password reset. Enter the new password to clear data.' : 'Clear password changed.');
+      } else {
+        setClearPasswordInput('');
+        setClearPasswordMode('verify');
+        notify('Clear password saved. Enter it again to confirm the selected clearing action.');
+      }
+    } catch (error) { notify(error instanceof Error ? error.message : 'Could not save the clear password.'); }
+    finally { setBusy(false); }
   };
   const chooseReceipt = async (file?: File) => {
     if (!file) return;
@@ -276,7 +331,12 @@ function App() {
     } catch (error) { setLoginError(error instanceof Error ? error.message : 'Could not sign in.'); }
     finally { setAuthBusy(false); }
   };
-  const handleLogout = async () => { if (firebaseReady) await logoutFirebase().catch(() => undefined); setUser(null); setData(emptySnapshot()); setPage('Dashboard'); };
+  const handleLogout = async () => {
+    if (firebaseReady) await logoutFirebase().catch(() => undefined);
+    setUser(null); setData(emptySnapshot()); setPage('Dashboard'); setClearTarget(null); setClearPasswordMode(null);
+    setClearPasswordInput(''); setNewClearPassword(''); setConfirmClearPassword(''); setCurrentClearPassword('');
+    setClearPasswordConfigured(null); setClearPasswordLoadError('');
+  };
   const exportExcel = async (rows: Expense[], filename: string) => {
     const XLSX = await import('xlsx');
     const sheet = XLSX.utils.json_to_sheet(rows.map((row) => ({ Date: row.date, Product: row.productName, Category: row.category, Quantity: row.quantity, Unit: row.unit, 'Unit price': row.price, Total: row.total, Supplier: row.supplier, Batch: data.batches.find((batch) => batch.id === row.batchId)?.batchName || '—' })));
@@ -322,13 +382,15 @@ function App() {
     <main className="main-area">
       <header className="topbar"><div className="topbar-left"><button className="icon-btn menu-toggle" aria-label="Open menu" onClick={() => setMobileMenu(true)}><Menu size={21} /></button><div className="breadcrumb"><span>Farm management</span><ChevronRight size={14} /><strong>{page}</strong></div></div><div className="topbar-right"><div className="today-pill"><CalendarDays size={15} /><span>{new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }).format(new Date())}</span></div><div className="top-divider" /><button className="icon-btn notification-btn" title={lowStock.length ? `${lowStock.length} low stock alerts` : 'No new alerts'} onClick={() => lowStock.length ? go('Inventory') : notify('You are all caught up.')}><Bell size={18} />{lowStock.length > 0 && <i />}</button><button className="user-chip" onClick={() => go('Settings')}><span className="avatar avatar-small">{user.name.slice(0, 1).toUpperCase()}</span><span>{user.name}</span><ChevronDown size={14} /></button></div></header>
       <div className="page-wrap">
+        {recordsBusy && <div className="record-load-notice" role="status"><RefreshCw size={15} /> Loading farm records from Firebase project <strong>{firebaseProjectId || 'not configured'}</strong>…</div>}
+        {recordsError && <div className="record-load-error" role="alert"><div><strong>Farm records could not be loaded</strong><p>{recordsError}</p></div><button className="btn btn-outline btn-sm" onClick={() => setRecordsRetry((attempt) => attempt + 1)} disabled={recordsBusy}><RefreshCw size={14} /> Retry</button></div>}
         {page === 'Dashboard' && <Dashboard data={data} user={user} totalMonth={totalMonth} totalToday={totalToday} feedStock={feedStock} activeBatches={activeBatches} lowStock={lowStock} onNavigate={go} onOpen={openModal} batchCost={batchCost} />}
         {page === 'Expenses' && <ExpensesPage expenses={filteredExpenses} allExpenses={data.expenses} batches={data.batches} search={search} setSearch={setSearch} category={categoryFilter} setCategory={setCategoryFilter} batch={batchFilter} setBatch={setBatchFilter} start={startFilter} setStart={setStartFilter} end={endFilter} setEnd={setEndFilter} selectedBatch={selectedBatch} setSelectedBatch={setSelectedBatch} onOpen={openModal} onExportPdf={exportPdf} onExportExcel={exportExcel} isAdmin={isAdmin} />}
         {page === 'Inventory' && <InventoryPage items={data.inventory} usage={data.usage} onOpen={openModal} />}
         {page === 'Batches' && <BatchesPage batches={data.batches} batchCost={batchCost} onOpen={openModal} onSelect={(id) => { setSelectedBatch(id); setPage('Expenses'); }} />}
         {page === 'Farm Logs' && <FarmLogsPage batches={data.batches} labour={data.labour} mortality={data.mortality} onAddLabour={saveLabourLog} onAddMortality={saveMortalityLog} />}
         {page === 'Reports' && <ReportsPage period={reportPeriod} setPeriod={setReportPeriod} batch={selectedBatch} setBatch={setSelectedBatch} batches={data.batches} expenses={reportRows} allExpenses={data.expenses} onExportPdf={exportPdf} onExportExcel={exportExcel} />}
-        {page === 'Settings' && <SettingsPage user={user} onLogout={handleLogout} firebaseReady={firebaseReady} data={data} isAdmin={isAdmin} clearTarget={clearTarget} clearPhrase={clearPhrase} onClearTarget={(target) => { setClearPhrase(''); setClearTarget(target); }} onClearPhrase={setClearPhrase} onClear={clearFarmRecords} busy={busy} />}
+        {page === 'Settings' && <SettingsPage user={user} onLogout={handleLogout} firebaseReady={firebaseReady} firebaseProjectId={firebaseProjectId} data={data} isAdmin={isAdmin} passwordConfigured={clearPasswordConfigured} passwordLoadError={clearPasswordLoadError} clearTarget={clearTarget} passwordMode={clearPasswordMode} clearPassword={clearPasswordInput} setClearPassword={setClearPasswordInput} newPassword={newClearPassword} setNewPassword={setNewClearPassword} confirmPassword={confirmClearPassword} setConfirmPassword={setConfirmClearPassword} currentPassword={currentClearPassword} setCurrentPassword={setCurrentClearPassword} onClearTarget={openClearDialog} onChangePassword={() => { setClearPasswordMode('change'); setCurrentClearPassword(''); setNewClearPassword(''); setConfirmClearPassword(''); }} onResetPassword={() => { setClearPasswordMode('reset'); setCurrentClearPassword(''); setNewClearPassword(''); setConfirmClearPassword(''); }} onClear={clearFarmRecords} onSavePassword={saveFarmClearPassword} busy={busy} />}
         <footer className="page-footer"><span>© {new Date().getFullYear()} TMO Farms</span><span>Every good flock starts with a good record.</span></footer>
       </div>
     </main>
@@ -383,7 +445,14 @@ function ReportsPage({ period, setPeriod, batch, setBatch, batches, expenses, al
   const categories = categorySummary(expenses); const total = safeSum(expenses);
   return <><PageHeading eyebrow="FARM FINANCIALS" title="Reports" subtitle="See where the farm budget is going, day by day or batch by batch." action={<div className="report-export"><button className="btn btn-quiet btn-sm" onClick={() => onExportPdf(expenses, `${period} Farm Report`)}><FileText size={15} /> PDF</button><button className="btn btn-primary" onClick={() => onExportExcel(expenses, `tmo-${period.toLowerCase()}-report.xlsx`)}><FileSpreadsheet size={15} /> Export report</button></div>} /><section className="report-controls panel"><div><span className="eyebrow">REPORT PERIOD</span><div className="period-tabs">{['Daily', 'Weekly', 'Monthly', 'Per Batch'].map((item) => <button key={item} className={period === item ? 'selected' : ''} onClick={() => setPeriod(item)}>{item}</button>)}</div></div>{period === 'Per Batch' && <label className="batch-select-label">Choose a batch<select value={batch} onChange={(e) => setBatch(e.target.value)}><option value="">All batch records</option>{batches.map((item) => <option key={item.id} value={item.id}>{item.batchName}</option>)}</select></label>}</section><div className="report-highlight"><div className="report-highlight-icon"><Wallet size={20} /></div><div><span>TOTAL EXPENSES · {period.toUpperCase()}</span><strong>{money(total)}</strong><small>{expenses.length} recorded purchase{expenses.length === 1 ? '' : 's'} in this report</small></div><div className="report-highlight-side"><span>All-time farm spend</span><strong>{money(safeSum(allExpenses))}</strong></div></div><div className="report-layout"><section className="panel report-breakdown"><div className="panel-head"><div><span className="eyebrow">SPENDING MIX</span><h3>Category breakdown</h3></div></div>{categories.length ? categories.map((row, index) => <div className="breakdown-row" key={row.category}><div className="breakdown-head"><span><i style={{ background: CATEGORY_SWATCH[row.category] }} />{row.category}</span><strong>{money(row.amount)} <small>{total ? Math.round(row.amount / total * 100) : 0}%</small></strong></div><div className="breakdown-track"><span style={{ width: `${total ? row.amount / total * 100 : 0}%`, background: CATEGORY_SWATCH[row.category] }} /></div></div>) : <div className="empty-chart"><span>No expenses in this period.</span></div>}</section><section className="panel report-insight"><span className="eyebrow">FARM NOTE</span><div className="insight-icon"><Sprout size={21} /></div><h3>Small steps add up.</h3><p>Keep recording purchases and usage to spot changes in your costs early and plan the next flock with confidence.</p><div className="insight-stats"><span><b>{categories.length}</b> categories tracked</span><span><b>{expenses.length}</b> transactions</span></div></section></div><section className="panel report-list"><div className="panel-head"><div><span className="eyebrow">TRANSACTION DETAIL</span><h3>Expense entries</h3></div><span className="report-period-tag">{period} report</span></div><ExpenseTable rows={expenses} batches={batches} compact /></section></>;
 }
-function SettingsPage({ user, onLogout, firebaseReady, data, isAdmin, clearTarget, clearPhrase, onClearTarget, onClearPhrase, onClear, busy }: { user: FarmUser; onLogout: () => void; firebaseReady: boolean; data: FarmSnapshot; isAdmin: boolean; clearTarget: FarmDataSection | 'all' | null; clearPhrase: string; onClearTarget: (target: FarmDataSection | 'all' | null) => void; onClearPhrase: (value: string) => void; onClear: () => void; busy: boolean }) {
+function SettingsPage({ user, onLogout, firebaseReady, firebaseProjectId, data, isAdmin, passwordConfigured, passwordLoadError, clearTarget, passwordMode, clearPassword, setClearPassword, newPassword, setNewPassword, confirmPassword, setConfirmPassword, currentPassword, setCurrentPassword, onClearTarget, onChangePassword, onResetPassword, onClear, onSavePassword, busy }: {
+  user: FarmUser; onLogout: () => void; firebaseReady: boolean; firebaseProjectId: string; data: FarmSnapshot; isAdmin: boolean;
+  passwordConfigured: boolean | null; passwordLoadError: string; clearTarget: FarmDataSection | 'all' | null;
+  passwordMode: 'verify' | 'setup' | 'change' | 'reset' | null; clearPassword: string; setClearPassword: (value: string) => void;
+  newPassword: string; setNewPassword: (value: string) => void; confirmPassword: string; setConfirmPassword: (value: string) => void;
+  currentPassword: string; setCurrentPassword: (value: string) => void; onClearTarget: (target: FarmDataSection | 'all' | null) => void;
+  onChangePassword: () => void; onResetPassword: () => void; onClear: () => void; onSavePassword: () => void; busy: boolean;
+}) {
   const sections: { key: FarmDataSection; title: string; count: number; note: string }[] = [
     { key: 'expenses', title: 'Expenses', count: data.expenses.length, note: 'Also deletes uploaded receipt files; inventory balances are left as-is.' },
     { key: 'inventory', title: 'Inventory', count: data.inventory.length, note: 'Deletes inventory items; usage history is retained.' },
@@ -393,8 +462,29 @@ function SettingsPage({ user, onLogout, firebaseReady, data, isAdmin, clearTarge
     { key: 'mortality', title: 'Mortality logs', count: data.mortality.length, note: 'Deletes mortality records and resets batch dead-bird counters to zero.' },
   ];
   const targetName = clearTarget === 'all' ? 'All farm data' : sections.find((section) => section.key === clearTarget)?.title ?? '';
-  const phrase = clearTarget === 'all' ? 'CLEAR ALL' : 'CLEAR';
-  return <><PageHeading eyebrow="YOUR FARM ACCOUNT" title="Settings & profile" subtitle="Farm details, access level, and app connection status." /><div className="settings-layout"><section className="panel profile-panel"><div className="profile-cover"><div className="profile-avatar">{user.name.slice(0, 1).toUpperCase()}</div></div><div className="profile-body"><span className="eyebrow">SIGNED IN AS</span><h2>{user.name}</h2><p>{user.email}</p><span className="role-chip role-admin"><ShieldCheck size={14} />Admin access</span><div className="profile-divider" /><div className="profile-detail"><span>Farm</span><strong>TMO Farms</strong></div><div className="profile-detail"><span>Account email</span><strong>{user.email}</strong></div><div className="profile-detail"><span>Permissions</span><strong>Full farm access</strong></div><button className="btn btn-outline signout-btn" onClick={onLogout}><LogOut size={16} /> Sign out</button></div></section><div className="settings-side"><section className="panel connection-card"><span className="connection-icon"><Cloud size={20} /></span><span className="eyebrow">DATA CONNECTION</span><h3>{firebaseReady ? 'Firebase is connected' : 'Firebase configuration required'}</h3><p>{firebaseReady ? 'Sign-in, farm records, and receipt storage use your Firebase project.' : 'Farm access is disabled until Firebase is configured for this deployment.'}</p><span className={`connection-status ${firebaseReady ? 'connected' : 'demo'}`}><i />{firebaseReady ? 'Connected' : 'Unavailable'}</span></section><section className="panel settings-note"><div className="settings-note-icon"><ShieldCheck size={18} /></div><div><strong>Admin-only access</strong><p>Only accounts with a matching Firebase UID document in the Firestore <code>admins</code> collection can open this farm logbook. Add or remove admin access in Firebase Console.</p></div></section><div className="farm-brand-card"><img className="farm-brand-card-image" src="/tmo-farms-logo.webp" alt="TMO Farms logo" /><div><span>FARM BRAND</span><strong>TMO Farms</strong><small>Official poultry logbook mark</small></div></div></div></div>{isAdmin && <section className="panel clear-data-panel"><div className="panel-head"><div><span className="eyebrow">ADMIN CONTROLS</span><h3>Clear farm data</h3></div></div><p className="clear-data-intro">Remove records before a fresh start. These actions cannot be undone. Your admins collection and Firebase sign-in accounts are never deleted.</p><div className="clear-section-list">{sections.map((section) => <div className="clear-section-row" key={section.key}><div><strong>{section.title}</strong><span>{section.count} {section.count === 1 ? 'record' : 'records'} · {section.note}</span></div><button className="btn btn-outline btn-sm" onClick={() => onClearTarget(section.key)} disabled={busy}>Clear section</button></div>)}</div><div className="clear-all-row"><div><strong>Clear all farm data</strong><span>Deletes all six farm sections and every uploaded receipt image. Keeps admin access intact.</span></div><button className="btn btn-danger" onClick={() => onClearTarget('all')} disabled={busy}>Clear all farm data</button></div></section>}{clearTarget && <div className="modal-scrim" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) onClearTarget(null); }}><section className="modal-card clear-confirm-card" role="dialog" aria-modal="true" aria-labelledby="clear-confirm-title"><div className="modal-head"><div><span className="eyebrow">IRREVERSIBLE ADMIN ACTION</span><h2 id="clear-confirm-title">Clear {targetName}?</h2></div><button className="icon-btn" onClick={() => onClearTarget(null)} aria-label="Close dialog" disabled={busy}><X size={19} /></button></div><div className="confirm-delete"><div className="delete-warning"><AlertTriangle size={20} /></div><p>{clearTarget === 'all' ? 'This permanently deletes expenses, inventory, batches, usage, labour and mortality records, plus receipt files. Admin profiles and Firebase Auth accounts are preserved.' : sections.find((section) => section.key === clearTarget)?.note} This cannot be undone.</p><label>Type <strong>{phrase}</strong> to confirm<input autoFocus value={clearPhrase} onChange={(event) => onClearPhrase(event.target.value)} autoComplete="off" /></label><div className="modal-footer"><span /><div><button className="btn btn-quiet" onClick={() => onClearTarget(null)} disabled={busy}>Cancel</button><button className="btn btn-danger" onClick={onClear} disabled={busy || clearPhrase !== phrase}>{busy ? 'Clearing…' : `Clear ${clearTarget === 'all' ? 'all data' : targetName}`}</button></div></div></div></section></div>}</>;
+  const dismissPasswordDialog = () => onClearTarget(null);
+  return <>
+    <PageHeading eyebrow="YOUR FARM ACCOUNT" title="Settings & profile" subtitle="Farm details, access level, and app connection status." />
+    {isAdmin && <section className="panel clear-data-panel">
+      <div className="clear-panel-top"><div><span className="eyebrow">ADMIN CONTROLS</span><h3>Clear farm data</h3></div>{passwordConfigured && <div className="clear-password-actions"><button className="btn btn-outline btn-sm" onClick={onChangePassword} disabled={busy || Boolean(passwordLoadError)}><KeyRound size={15} /> Change clear password</button><button className="clear-reset-link" onClick={onResetPassword} disabled={busy || Boolean(passwordLoadError)}>Forgot it? Reset</button></div>}</div>
+      <p className="clear-data-intro">Clear one section or all farm records. These actions cannot be undone. Your Admin profile and Firebase sign-in account are preserved.</p>
+      <div className="clear-password-status" role="status">{passwordLoadError ? <><AlertTriangle size={15} /> Password settings unavailable: {passwordLoadError}</> : passwordConfigured === null ? 'Checking the saved clear-password settings…' : passwordConfigured ? <><ShieldCheck size={15} /> Clear password is set and will be required for every clear.</> : <><KeyRound size={15} /> Set a persistent password the first time you choose a clear action.</>}</div>
+      <div className="clear-section-list">{sections.map((section) => <div className="clear-section-row" key={section.key}><div><strong>{section.title}</strong><span>{section.count} {section.count === 1 ? 'record' : 'records'} · {section.note}</span></div><button className="btn btn-outline btn-sm" onClick={() => onClearTarget(section.key)} disabled={busy || passwordConfigured === null || Boolean(passwordLoadError)}>Clear section</button></div>)}</div>
+      <div className="clear-all-row"><div><strong>Clear all farm data</strong><span>Deletes all six farm sections and every uploaded receipt image. Keeps Admin access intact.</span></div><button className="btn btn-danger" onClick={() => onClearTarget('all')} disabled={busy || passwordConfigured === null || Boolean(passwordLoadError)}>Clear all farm data</button></div>
+    </section>}
+    <div className="settings-layout"><section className="panel profile-panel"><div className="profile-cover"><div className="profile-avatar">{user.name.slice(0, 1).toUpperCase()}</div></div><div className="profile-body"><span className="eyebrow">SIGNED IN AS</span><h2>{user.name}</h2><p>{user.email}</p><span className="role-chip role-admin"><ShieldCheck size={14} />Admin access</span><div className="profile-divider" /><div className="profile-detail"><span>Farm</span><strong>TMO Farms</strong></div><div className="profile-detail"><span>Account email</span><strong>{user.email}</strong></div><div className="profile-detail"><span>Permissions</span><strong>Full farm access</strong></div><button className="btn btn-outline signout-btn" onClick={onLogout}><LogOut size={16} /> Sign out</button></div></section>
+      <div className="settings-side"><section className="panel connection-card"><span className="connection-icon"><Cloud size={20} /></span><span className="eyebrow">DATA CONNECTION</span><h3>{firebaseReady ? 'Firebase is configured' : 'Firebase configuration required'}</h3><p>{firebaseReady ? 'Farm records and receipt storage are connected to the Firebase project shown below. Compare this ID with the project that contains your records.' : 'Farm access is disabled until Firebase is configured for this deployment.'}</p>{firebaseReady && <div className="profile-detail"><span>Firebase project ID</span><strong className="project-id">{firebaseProjectId}</strong></div>}<span className={`connection-status ${firebaseReady ? 'connected' : 'demo'}`}><i />{firebaseReady ? 'Configured' : 'Unavailable'}</span></section>
+      <section className="panel settings-note"><div className="settings-note-icon"><ShieldCheck size={18} /></div><div><strong>Admin-only access</strong><p>Only accounts with a matching Firebase UID document in the Firestore <code>admins</code> collection can open this farm logbook. Add or remove admin access in Firebase Console.</p></div></section><div className="farm-brand-card"><img className="farm-brand-card-image" src="/tmo-farms-logo.webp" alt="TMO Farms logo" /><div><span>FARM BRAND</span><strong>TMO Farms</strong><small>Official poultry logbook mark</small></div></div></div>
+    </div>
+    {passwordMode && <div className="modal-scrim" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) dismissPasswordDialog(); }}><section className="modal-card clear-confirm-card" role="dialog" aria-modal="true" aria-labelledby="clear-confirm-title"><div className="modal-head"><div><span className="eyebrow">ADMIN PASSWORD</span><h2 id="clear-confirm-title">{passwordMode === 'setup' ? 'Create a clear password' : passwordMode === 'change' ? 'Change clear password' : passwordMode === 'reset' ? 'Reset clear password' : `Confirm clearing ${targetName}?`}</h2></div><button className="icon-btn" onClick={dismissPasswordDialog} aria-label="Close dialog" disabled={busy}><X size={19} /></button></div>
+      <div className="confirm-delete"><div className="delete-warning">{passwordMode === 'verify' ? <AlertTriangle size={20} /> : <KeyRound size={20} />}</div>
+        {passwordMode === 'setup' && <><p>Create a password of at least 8 characters. A salted password hash is saved in Firestore so it remains in place after logout and on other devices. Creating it does not delete anything; you will enter it once more to confirm this action.</p><label>New clear password<input type="password" autoFocus autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /></label><label>Confirm new password<input type="password" autoComplete="new-password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} /></label></>}
+        {passwordMode === 'change' && <><p>Enter the current clear password, then choose a replacement. The updated salted hash will persist in Firestore.</p><label>Current clear password<input type="password" autoFocus autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} /></label><label>New clear password<input type="password" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /></label><label>Confirm new password<input type="password" autoComplete="new-password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} /></label></>}
+        {passwordMode === 'reset' && <><p>Verify your Firebase Admin account password, then choose a new clear password. This does not change your Firebase sign-in password or clear farm data.</p><label>Firebase account password<input type="password" autoFocus autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} /></label><label>New clear password<input type="password" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /></label><label>Confirm new clear password<input type="password" autoComplete="new-password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} /></label></>}
+        {passwordMode === 'verify' && <><p>{clearTarget === 'all' ? 'This permanently deletes expenses, inventory, batches, usage, labour and mortality records, plus receipt files. Admin profiles and Firebase Auth accounts are preserved.' : sections.find((section) => section.key === clearTarget)?.note} This cannot be undone.</p><label>Enter the persistent clear password<input type="password" autoFocus autoComplete="current-password" value={clearPassword} onChange={(event) => setClearPassword(event.target.value)} /></label></>}
+        <div className="modal-footer"><span /><div><button className="btn btn-quiet" onClick={dismissPasswordDialog} disabled={busy}>Cancel</button>{passwordMode === 'verify' ? <button className="btn btn-danger" onClick={onClear} disabled={busy || !clearPassword}>{busy ? 'Clearing…' : `Clear ${clearTarget === 'all' ? 'all data' : targetName}`}</button> : <button className="btn btn-primary" onClick={onSavePassword} disabled={busy || newPassword.length < 8 || newPassword !== confirmPassword || ((passwordMode === 'change' || passwordMode === 'reset') && !currentPassword)}>{busy ? 'Saving…' : passwordMode === 'setup' ? 'Save password' : passwordMode === 'change' ? 'Change password' : 'Reset password'}</button>}</div></div>
+      </div></section></div>}
+  </>;
 }
 function FarmModal({ modal, form, setField, data, busy, pickedFile, preview, ocrBusy, onReceipt, onClose, onExpense, onUsage, onBatch, onStock, onEdit, onDelete, isAdmin }: { modal: ModalName; form: Record<string, string>; setField: (key: string, value: string) => void; data: FarmSnapshot; busy: boolean; pickedFile: File | null; preview: string; ocrBusy: boolean; onReceipt: (file?: File) => void; onClose: () => void; onExpense: (e: FormEvent) => void; onUsage: (e: FormEvent) => void; onBatch: (e: FormEvent) => void; onStock: (e: FormEvent) => void; onEdit: (e: FormEvent) => void; onDelete: () => void; isAdmin: boolean }) {
   if (!modal) return null;

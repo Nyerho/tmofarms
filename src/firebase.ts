@@ -1,11 +1,12 @@
 import { initializeApp, getApps } from 'firebase/app';
 import { getAnalytics, isSupported } from 'firebase/analytics';
-import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth';
+import { EmailAuthProvider, getAuth, onAuthStateChanged, reauthenticateWithCredential, signInWithEmailAndPassword, signOut } from 'firebase/auth';
 import { collection, doc, getDoc, getDocs, getFirestore, limit, query, runTransaction, setDoc, where, writeBatch } from 'firebase/firestore';
 import { deleteObject, getDownloadURL, getStorage, listAll, ref, uploadBytes, type StorageReference } from 'firebase/storage';
 import type { Batch, Expense, FarmSnapshot, FarmUser, InventoryItem, LabourLog, MortalityLog, Usage } from './data';
 import { emptySnapshot, newId } from './data';
 import { applyMortalityToBatch, inventoryIdFor } from './farmLogic';
+import { createClearPasswordRecord, verifyClearPasswordRecord } from './clearPasswordCrypto';
 
 const env = import.meta.env;
 const config = {
@@ -18,6 +19,7 @@ const config = {
   ...(env.VITE_FIREBASE_MEASUREMENT_ID ? { measurementId: env.VITE_FIREBASE_MEASUREMENT_ID } : {}),
 };
 export const firebaseReady = [config.apiKey, config.authDomain, config.projectId, config.storageBucket, config.messagingSenderId, config.appId].every(Boolean);
+export const firebaseProjectId = config.projectId || '';
 const app = firebaseReady ? (getApps()[0] ?? initializeApp(config)) : null;
 if (app && config.measurementId && typeof window !== 'undefined') {
   void isSupported().then((supported) => {
@@ -69,7 +71,12 @@ export const subscribeAuth = (callback: (user: FarmUser | null) => void) => auth
 export const loadCloudSnapshot = async (): Promise<FarmSnapshot> => {
   if (!db) return emptySnapshot();
   const names = ['expenses', 'inventory', 'batches', 'usage', 'labour', 'mortality'] as const;
-  const sets = await Promise.all(names.map((name) => getDocs(collection(db!, name))));
+  const results = await Promise.allSettled(names.map((name) => getDocs(collection(db!, name))));
+  const failures = results.flatMap((result, index) => result.status === 'rejected'
+    ? [`${names[index]}: ${result.reason instanceof Error ? result.reason.message : String(result.reason)}`]
+    : []);
+  if (failures.length) throw new Error(`Could not read farm data from Firebase project "${firebaseProjectId || 'not configured'}" (${failures.join('; ')}). Check the active Firebase project and Firestore rules.`);
+  const sets = results.map((result) => result.status === 'fulfilled' ? result.value : null).filter((result): result is NonNullable<typeof result> => result !== null);
   const rows = sets.map((snapshot) => snapshot.docs.map((item) => ({ id: item.id, ...item.data() })));
   return { expenses: rows[0] as Expense[], inventory: rows[1] as InventoryItem[], batches: rows[2] as Batch[], usage: rows[3] as Usage[], labour: rows[4] as LabourLog[], mortality: rows[5] as MortalityLog[] };
 };
@@ -171,6 +178,7 @@ export const deleteCloudExpense = async (expense: Expense, inventoryId?: string)
 
 export type FarmDataSection = 'expenses' | 'inventory' | 'batches' | 'usage' | 'labour' | 'mortality';
 const farmSections: FarmDataSection[] = ['expenses', 'inventory', 'batches', 'usage', 'labour', 'mortality'];
+const clearPasswordRef = () => doc(db!, 'adminSettings', 'clearDataPassword');
 
 const verifyAdmin = async (uid?: string) => {
   if (!auth?.currentUser || !db || !uid || auth.currentUser.uid !== uid) {
@@ -178,6 +186,46 @@ const verifyAdmin = async (uid?: string) => {
   }
   const profile = await getDoc(doc(db, 'admins', uid));
   if (!profile.exists()) throw new Error('Admin access is required to clear farm data.');
+};
+
+export const getClearPasswordConfigured = async (uid?: string) => {
+  await verifyAdmin(uid);
+  return (await getDoc(clearPasswordRef())).exists();
+};
+
+export const verifyClearPassword = async (uid: string | undefined, password: string) => {
+  await verifyAdmin(uid);
+  const stored = await getDoc(clearPasswordRef());
+  if (!stored.exists()) return false;
+  const { salt, hash, iterations } = stored.data();
+  if (typeof salt !== 'string' || typeof hash !== 'string' || typeof iterations !== 'number') throw new Error('Saved clear password settings are invalid. Contact an Admin.');
+  return verifyClearPasswordRecord(password, { salt, hash, iterations });
+};
+
+const persistClearPassword = async (newPassword: string) => {
+  const record = await createClearPasswordRecord(newPassword);
+  await setDoc(clearPasswordRef(), { ...record, updatedAt: new Date().toISOString() });
+};
+
+export const saveClearPassword = async (uid: string | undefined, newPassword: string, currentPassword?: string) => {
+  await verifyAdmin(uid);
+  const settings = await getDoc(clearPasswordRef());
+  if (settings.exists() && (!currentPassword || !(await verifyClearPassword(uid, currentPassword)))) {
+    throw new Error('The current clear password is incorrect.');
+  }
+  await persistClearPassword(newPassword);
+};
+
+export const resetClearPassword = async (uid: string | undefined, firebasePassword: string, newPassword: string) => {
+  await verifyAdmin(uid);
+  const currentUser = auth?.currentUser;
+  if (!currentUser?.email) throw new Error('Your Firebase account email is unavailable. Sign in again before resetting the clear password.');
+  try {
+    await reauthenticateWithCredential(currentUser, EmailAuthProvider.credential(currentUser.email, firebasePassword));
+  } catch {
+    throw new Error('Firebase account password is incorrect. The clear password was not changed.');
+  }
+  await persistClearPassword(newPassword);
 };
 
 const deleteDocuments = async (section: FarmDataSection) => {
@@ -207,15 +255,17 @@ const resetMortalityCounters = async () => {
   }
 };
 
-export const clearCloudFarmSection = async (section: FarmDataSection, uid?: string) => {
+export const clearCloudFarmSection = async (section: FarmDataSection, uid: string | undefined, password: string) => {
   await verifyAdmin(uid);
+  if (!(await verifyClearPassword(uid, password))) throw new Error('The clear password is incorrect.');
   if (section === 'mortality') await resetMortalityCounters();
   if (section === 'expenses' && storage) await deleteReceiptFiles(ref(storage, 'receipts'));
   await deleteDocuments(section);
 };
 
-export const clearCloudFarmData = async (uid?: string) => {
+export const clearCloudFarmData = async (uid: string | undefined, password: string) => {
   await verifyAdmin(uid);
+  if (!(await verifyClearPassword(uid, password))) throw new Error('The clear password is incorrect.');
   if (storage) await deleteReceiptFiles(ref(storage, 'receipts'));
   for (const section of farmSections) await deleteDocuments(section);
 };

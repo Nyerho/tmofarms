@@ -12,6 +12,19 @@ service cloud.firestore {
       // Provision admins in the Firebase Console or with a trusted Admin SDK tool.
       allow write: if false;
     }
+    match /adminSettings/{settingId} {
+      allow read: if isAdmin() && settingId == 'clearDataPassword';
+      allow create, update: if isAdmin()
+        && settingId == 'clearDataPassword'
+        && request.resource.data.keys().hasOnly(['salt', 'hash', 'iterations', 'updatedAt'])
+        && request.resource.data.salt is string
+        && request.resource.data.salt.size() == 32
+        && request.resource.data.hash is string
+        && request.resource.data.hash.size() == 64
+        && request.resource.data.iterations == 310000
+        && request.resource.data.updatedAt is string;
+      allow delete: if false;
+    }
     match /expenses/{expenseId} {
       allow read, create, update: if isAdmin();
       allow delete: if isAdmin();
