@@ -1,4 +1,4 @@
-export type ExpenseCategory = 'Feed' | 'Drugs/Vaccines' | 'Day-Old Chicks' | 'Equipment' | 'Labour' | 'External Heat Source' | 'Others';
+export type ExpenseCategory = 'Feed' | 'Drugs/Vaccines' | 'Day-Old Chicks' | 'Equipment' | 'Labour' | 'External Heat Source' | 'Farm Space Rent' | 'Others';
 export type Unit = 'bags' | 'kg' | 'pcs' | 'litres' | 'crates';
 export type BatchType = 'Broiler' | 'Layer';
 export type BatchStatus = 'Active' | 'Sold' | 'Closed';
@@ -75,7 +75,7 @@ export interface FarmSnapshot {
   mortality: MortalityLog[];
 }
 export type FarmUser = { email: string; name: string; role: 'Admin'; uid?: string };
-export const CATEGORIES: ExpenseCategory[] = ['Feed', 'Drugs/Vaccines', 'Day-Old Chicks', 'Equipment', 'Labour', 'External Heat Source', 'Others'];
+export const CATEGORIES: ExpenseCategory[] = ['Feed', 'Drugs/Vaccines', 'Day-Old Chicks', 'Equipment', 'Labour', 'External Heat Source', 'Farm Space Rent', 'Others'];
 export const UNITS: Unit[] = ['bags', 'kg', 'pcs', 'litres', 'crates'];
 export const todayISO = () => new Date().toISOString().slice(0, 10);
 export const daysAgo = (days: number) => { const d = new Date(); d.setDate(d.getDate() - days); return d.toISOString().slice(0, 10); };

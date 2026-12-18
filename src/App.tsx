@@ -29,7 +29,7 @@ const NAV: { name: Page; icon: typeof LayoutDashboard }[] = [
   { name: 'Reports', icon: ChartNoAxesColumn }, { name: 'Settings', icon: Settings },
 ];
 const COLORS = ['#22c55e', '#facc15', '#77aa8a', '#f59e0b', '#6d8b7f', '#b5c9bd'];
-const CATEGORY_SWATCH: Record<string, string> = { Feed: '#22c55e', 'Drugs/Vaccines': '#facc15', 'Day-Old Chicks': '#70a88a', Equipment: '#89a2ae', Labour: '#d19a67', 'External Heat Source': '#d98753', Others: '#9d9bb1' };
+const CATEGORY_SWATCH: Record<string, string> = { Feed: '#22c55e', 'Drugs/Vaccines': '#facc15', 'Day-Old Chicks': '#70a88a', Equipment: '#89a2ae', Labour: '#d19a67', 'External Heat Source': '#d98753', 'Farm Space Rent': '#8b79a8', Others: '#9d9bb1' };
 const norm = (s: string) => s.trim().toLowerCase();
 const safeSum = (list: Expense[]) => list.reduce((sum, row) => sum + Number(row.total || 0), 0);
 const isSameMonth = (date: string) => date?.slice(0, 7) === todayISO().slice(0, 7);
