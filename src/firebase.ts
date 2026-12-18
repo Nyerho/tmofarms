@@ -259,14 +259,12 @@ export const clearCloudFarmSection = async (section: FarmDataSection, uid: strin
   await verifyAdmin(uid);
   if (!(await verifyClearPassword(uid, password))) throw new Error('The clear password is incorrect.');
   if (section === 'mortality') await resetMortalityCounters();
-  if (section === 'expenses' && storage) await deleteReceiptFiles(ref(storage, 'receipts'));
   await deleteDocuments(section);
 };
 
 export const clearCloudFarmData = async (uid: string | undefined, password: string) => {
   await verifyAdmin(uid);
   if (!(await verifyClearPassword(uid, password))) throw new Error('The clear password is incorrect.');
-  if (storage) await deleteReceiptFiles(ref(storage, 'receipts'));
   for (const section of farmSections) await deleteDocuments(section);
 };
 
