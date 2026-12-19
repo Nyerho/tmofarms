@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addStockToInventory, applyExpenseToInventory, applyMortalityToBatch, applyUsageToInventory, calculateExpenseTotal, remainingBirds } from './farmLogic';
+import { addStockToInventory, applyExpenseToInventory, applyMortalityToBatch, applyUsageToInventory, calculateExpenseTotal, reconcileExpenseInventory, remainingBirds } from './farmLogic';
 import type { Batch, Expense, InventoryItem } from './data';
 
 const inventory: InventoryItem[] = [{ id: 'feed', productName: 'Starter Feed', category: 'Feed', currentStock: 20, unit: 'bags', lowStockLevel: 5, lastUpdated: '2026-12-10' }];
@@ -26,6 +26,18 @@ describe('farm stock rules', () => {
   });
   it('does not create inventory stock for a Labour expense', () => {
     expect(applyExpenseToInventory([], { ...expense, productName: 'Worker wages', category: 'Labour', unit: 'pcs' })).toEqual([]);
+  });
+  it('does not create inventory stock for farm space rent', () => {
+    expect(applyExpenseToInventory([], { ...expense, productName: 'Farm rent', category: 'Farm Space Rent', unit: 'pcs' })).toEqual([]);
+  });
+  it('reconciles stock when an expense quantity or product is edited', () => {
+    const updated = reconcileExpenseInventory(inventory, expense, { ...expense, productName: 'Vitamin Mix', quantity: 5, unit: 'kg' });
+    expect(updated.find((item) => item.id === 'feed')?.currentStock).toBe(17);
+    expect(updated.find((item) => item.productName === 'Vitamin Mix')).toMatchObject({ currentStock: 5, unit: 'kg' });
+  });
+  it('removes stock contribution when a stocked expense is changed to rent', () => {
+    const updated = reconcileExpenseInventory(inventory, expense, { ...expense, productName: 'Farm rent', category: 'Farm Space Rent', quantity: 1, unit: 'pcs' });
+    expect(updated).toEqual([{ ...inventory[0], currentStock: 17, lastUpdated: expense.date }]);
   });
   it('deducts usage and refuses to let stock go below zero', () => {
     expect(applyUsageToInventory(inventory, 'feed', 7, '2026-12-11')[0].currentStock).toBe(13);

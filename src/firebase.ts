@@ -90,7 +90,7 @@ export const createCloudExpense = async (expense: Expense, uid?: string, file?: 
     receiptImageUrl = await getDownloadURL(fileRef);
   }
   const savedExpense = { ...expense, ...(receiptImageUrl ? { receiptImageUrl } : {}) };
-  if (expense.category === 'Labour') {
+  if (expense.category === 'Labour' || expense.category === 'Farm Space Rent') {
     const expenseRef = doc(db, 'expenses', expense.id);
     await setDoc(expenseRef, { ...savedExpense, createdBy: uid || expense.createdBy });
     return savedExpense;
@@ -150,9 +150,46 @@ export const createCloudMortality = async (entry: MortalityLog): Promise<Batch> 
     return updatedBatch;
   });
 };
-export const updateCloudExpense = async (expense: Expense) => {
+export const updateCloudExpense = async (expense: Expense, previous: Expense, inventoryItems: InventoryItem[]) => {
   if (!db) throw new Error('Firebase is not configured; this record was not saved.');
-  await setDoc(doc(db, 'expenses', expense.id), expense);
+  const tracksStock = (item: Expense) => item.category !== 'Labour' && item.category !== 'Farm Space Rent';
+  const oldItem = tracksStock(previous) ? inventoryItems.find((item) => item.productName.trim().toLowerCase() === previous.productName.trim().toLowerCase()) : undefined;
+  const nextItem = tracksStock(expense) ? inventoryItems.find((item) => item.productName.trim().toLowerCase() === expense.productName.trim().toLowerCase()) : undefined;
+  const oldRef = oldItem ? doc(db, 'inventory', oldItem.id) : undefined;
+  const nextRef = tracksStock(expense) ? doc(db, 'inventory', nextItem?.id ?? inventoryIdFor(expense.productName)) : undefined;
+  await runTransaction(db, async (transaction) => {
+    const deltas = new Map<string, { ref: ReturnType<typeof doc>; delta: number }>();
+    if (oldRef) deltas.set(oldRef.path, { ref: oldRef, delta: -previous.quantity });
+    if (nextRef) {
+      const current = deltas.get(nextRef.path);
+      deltas.set(nextRef.path, { ref: nextRef, delta: (current?.delta ?? 0) + expense.quantity });
+    }
+    const refs = [...deltas.values()];
+    const snapshots = await Promise.all(refs.map(({ ref: inventoryRef }) => transaction.get(inventoryRef)));
+    refs.forEach(({ ref: inventoryRef, delta }, index) => {
+      const snapshot = snapshots[index];
+      const isNext = nextRef?.path === inventoryRef.path;
+      if (snapshot.exists()) {
+        const currentStock = Number(snapshot.data().currentStock || 0);
+        transaction.update(inventoryRef, {
+          currentStock: Math.max(0, currentStock + delta),
+          lastUpdated: expense.date,
+          ...(isNext ? { category: expense.category, unit: expense.unit } : {}),
+        });
+      } else if (isNext && delta > 0) {
+        transaction.set(inventoryRef, {
+          productName: expense.productName,
+          productNameKey: expense.productName.trim().toLowerCase(),
+          category: expense.category,
+          currentStock: delta,
+          unit: expense.unit,
+          lowStockLevel: Math.max(1, Math.ceil(delta * 0.2)),
+          lastUpdated: expense.date,
+        });
+      }
+    });
+    transaction.set(doc(db, 'expenses', expense.id), expense);
+  });
 };
 export const addCloudStock = async (item: InventoryItem, quantity: number) => {
   if (!db) throw new Error('Firebase is not configured; this record was not saved.');

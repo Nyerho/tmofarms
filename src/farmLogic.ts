@@ -10,10 +10,21 @@ export const addStockToInventory = (item: InventoryItem, quantity: number, date:
 });
 
 export function applyExpenseToInventory(items: InventoryItem[], expense: Expense): InventoryItem[] {
-  if (expense.category === 'Labour') return items;
+  if (expense.category === 'Labour' || expense.category === 'Farm Space Rent') return items;
   const found = items.find((item) => item.productName.trim().toLowerCase() === expense.productName.trim().toLowerCase());
-  if (found) return items.map((item) => item.id === found.id ? { ...item, currentStock: item.currentStock + expense.quantity, lastUpdated: expense.date } : item);
+  if (found) return items.map((item) => item.id === found.id ? { ...item, category: expense.category, unit: expense.unit, currentStock: item.currentStock + expense.quantity, lastUpdated: expense.date } : item);
   return [{ id: inventoryIdFor(expense.productName), productName: expense.productName, category: expense.category, currentStock: expense.quantity, unit: expense.unit, lowStockLevel: Math.max(1, Math.ceil(expense.quantity * 0.2)), lastUpdated: expense.date }, ...items];
+}
+
+export function reconcileExpenseInventory(items: InventoryItem[], previous: Expense, updated: Expense): InventoryItem[] {
+  let result = items;
+  if (previous.category !== 'Labour' && previous.category !== 'Farm Space Rent') {
+    const oldItem = result.find((item) => item.productName.trim().toLowerCase() === previous.productName.trim().toLowerCase());
+    if (oldItem) result = result.map((item) => item.id === oldItem.id
+      ? { ...item, currentStock: Math.max(0, item.currentStock - previous.quantity), lastUpdated: updated.date }
+      : item);
+  }
+  return applyExpenseToInventory(result, updated);
 }
 
 export function applyUsageToInventory(items: InventoryItem[], inventoryId: string, quantity: number, date: string): InventoryItem[] {
