@@ -3,7 +3,7 @@ import { getAnalytics, isSupported } from 'firebase/analytics';
 import { EmailAuthProvider, getAuth, onAuthStateChanged, reauthenticateWithCredential, signInWithEmailAndPassword, signOut } from 'firebase/auth';
 import { collection, doc, getDoc, getDocs, getFirestore, limit, query, runTransaction, setDoc, where, writeBatch } from 'firebase/firestore';
 import { deleteObject, getDownloadURL, getStorage, listAll, ref, uploadBytes, type StorageReference } from 'firebase/storage';
-import type { Batch, Expense, FarmSnapshot, FarmUser, InventoryItem, LabourLog, MortalityLog, Usage } from './data';
+import type { Batch, Expense, FarmSnapshot, FarmUser, InventoryItem, LabourLog, MortalityLog, Sale, Usage } from './data';
 import { emptySnapshot, newId } from './data';
 import { applyMortalityToBatch, inventoryIdFor } from './farmLogic';
 import { createClearPasswordRecord, verifyClearPasswordRecord } from './clearPasswordCrypto';
@@ -70,7 +70,7 @@ export const subscribeAuth = (callback: (user: FarmUser | null) => void) => auth
 
 export const loadCloudSnapshot = async (): Promise<FarmSnapshot> => {
   if (!db) return emptySnapshot();
-  const names = ['expenses', 'inventory', 'batches', 'usage', 'labour', 'mortality'] as const;
+  const names = ['expenses', 'inventory', 'batches', 'usage', 'labour', 'mortality', 'sales'] as const;
   const results = await Promise.allSettled(names.map((name) => getDocs(collection(db!, name))));
   const failures = results.flatMap((result, index) => result.status === 'rejected'
     ? [`${names[index]}: ${result.reason instanceof Error ? result.reason.message : String(result.reason)}`]
@@ -78,7 +78,7 @@ export const loadCloudSnapshot = async (): Promise<FarmSnapshot> => {
   if (failures.length) throw new Error(`Could not read farm data from Firebase project "${firebaseProjectId || 'not configured'}" (${failures.join('; ')}). Check the active Firebase project and Firestore rules.`);
   const sets = results.map((result) => result.status === 'fulfilled' ? result.value : null).filter((result): result is NonNullable<typeof result> => result !== null);
   const rows = sets.map((snapshot) => snapshot.docs.map((item) => ({ id: item.id, ...item.data() })));
-  return { expenses: rows[0] as Expense[], inventory: rows[1] as InventoryItem[], batches: rows[2] as Batch[], usage: rows[3] as Usage[], labour: rows[4] as LabourLog[], mortality: rows[5] as MortalityLog[] };
+  return { expenses: rows[0] as Expense[], inventory: rows[1] as InventoryItem[], batches: rows[2] as Batch[], usage: rows[3] as Usage[], labour: rows[4] as LabourLog[], mortality: rows[5] as MortalityLog[], sales: rows[6] as Sale[] };
 };
 const userPath = (uid?: string) => uid || 'local-user';
 export const createCloudExpense = async (expense: Expense, uid?: string, file?: File): Promise<Expense> => {
@@ -150,6 +150,27 @@ export const createCloudMortality = async (entry: MortalityLog): Promise<Batch> 
     return updatedBatch;
   });
 };
+export const createCloudSale = async (sale: Sale): Promise<Batch> => {
+  if (!db) throw new Error('Firebase is not configured; this sale was not saved.');
+  const batchRef = doc(db, 'batches', sale.batchId);
+  const saleRef = doc(db, 'sales', sale.id);
+  return runTransaction(db, async (transaction) => {
+    const batchSnapshot = await transaction.get(batchRef);
+    if (!batchSnapshot.exists()) throw new Error('This batch no longer exists.');
+    const batch = { id: batchSnapshot.id, ...batchSnapshot.data() } as Batch;
+    if (batch.status !== 'Active') throw new Error('Sales can only be recorded for an active batch.');
+    const remaining = Math.max(0, Number(batch.totalChicks || 0) - Number(batch.deadChicks || 0) - Number(batch.soldChicks || 0));
+    if (!Number.isInteger(sale.quantitySold) || sale.quantitySold <= 0) throw new Error('Enter a whole number of birds sold.');
+    if (sale.quantitySold > remaining) throw new Error(`Only ${remaining} birds remain available in ${batch.batchName}.`);
+    const soldChicks = Number(batch.soldChicks || 0) + sale.quantitySold;
+    const isFullySold = Number(batch.totalChicks || 0) - Number(batch.deadChicks || 0) - soldChicks <= 0;
+    const updatedBatch: Batch = { ...batch, soldChicks, status: isFullySold ? 'Sold' : 'Active' };
+    transaction.update(batchRef, { soldChicks, status: updatedBatch.status });
+    transaction.set(saleRef, sale);
+    return updatedBatch;
+  });
+};
+
 export const updateCloudExpense = async (expense: Expense, previous: Expense, inventoryItems: InventoryItem[]) => {
   if (!db) throw new Error('Firebase is not configured; this record was not saved.');
   const tracksStock = (item: Expense) => item.category !== 'Labour' && item.category !== 'Farm Space Rent';
@@ -213,8 +234,8 @@ export const deleteCloudExpense = async (expense: Expense, inventoryId?: string)
   });
 };
 
-export type FarmDataSection = 'expenses' | 'inventory' | 'batches' | 'usage' | 'labour' | 'mortality';
-const farmSections: FarmDataSection[] = ['expenses', 'inventory', 'batches', 'usage', 'labour', 'mortality'];
+export type FarmDataSection = 'expenses' | 'inventory' | 'batches' | 'usage' | 'labour' | 'mortality' | 'sales';
+const farmSections: FarmDataSection[] = ['expenses', 'inventory', 'batches', 'usage', 'labour', 'mortality', 'sales'];
 const clearPasswordRef = () => doc(db!, 'adminSettings', 'clearDataPassword');
 
 const verifyAdmin = async (uid?: string) => {
@@ -292,10 +313,28 @@ const resetMortalityCounters = async () => {
   }
 };
 
+const resetSalesCounters = async () => {
+  const batches = await getDocs(collection(db!, 'batches'));
+  for (let offset = 0; offset < batches.docs.length; offset += 450) {
+    const batch = writeBatch(db!);
+    let changed = false;
+    batches.docs.slice(offset, offset + 450).forEach((item) => {
+      const data = item.data();
+      if (Number(data.soldChicks || 0) !== 0 || data.status === 'Sold') {
+        batch.update(item.ref, { soldChicks: 0, ...(data.status === 'Sold' ? { status: 'Active' } : {}) });
+        changed = true;
+      }
+    });
+    if (changed) await batch.commit();
+  }
+};
+
 export const clearCloudFarmSection = async (section: FarmDataSection, uid: string | undefined, password: string) => {
   await verifyAdmin(uid);
   if (!(await verifyClearPassword(uid, password))) throw new Error('The clear password is incorrect.');
+  if (section === 'batches') await deleteDocuments('sales');
   if (section === 'mortality') await resetMortalityCounters();
+  if (section === 'sales') await resetSalesCounters();
   await deleteDocuments(section);
 };
 

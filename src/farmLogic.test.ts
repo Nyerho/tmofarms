@@ -52,6 +52,12 @@ describe('farm stock rules', () => {
     expect(updated.deadChicks).toBe(4);
     expect(remainingBirds(updated)).toBe(96);
   });
+  it('subtracts both deaths and sold birds when counting remaining birds', () => {
+    expect(remainingBirds({ ...batch, deadChicks: 4, soldChicks: 12 })).toBe(84);
+  });
+  it('treats older batches without a sales counter as having no sold birds', () => {
+    expect(remainingBirds({ ...batch, deadChicks: 4 })).toBe(96);
+  });
   it('rejects fractional, zero, negative, or excessive mortality entries', () => {
     expect(() => applyMortalityToBatch(batch, 1.5)).toThrow('whole number');
     expect(() => applyMortalityToBatch(batch, 0)).toThrow('whole number');

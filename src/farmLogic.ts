@@ -35,10 +35,11 @@ export function applyUsageToInventory(items: InventoryItem[], inventoryId: strin
   return items.map((row) => row.id === inventoryId ? { ...row, currentStock: row.currentStock - quantity, lastUpdated: date } : row);
 }
 
-export function remainingBirds(batch: Pick<Batch, 'totalChicks' | 'deadChicks'>): number {
+export function remainingBirds(batch: Pick<Batch, 'totalChicks' | 'deadChicks' | 'soldChicks'>): number {
   const placed = Math.max(0, Number(batch.totalChicks) || 0);
   const lost = Math.max(0, Number(batch.deadChicks) || 0);
-  return Math.max(0, placed - lost);
+  const sold = Math.max(0, Number(batch.soldChicks) || 0);
+  return Math.max(0, placed - lost - sold);
 }
 
 export function applyMortalityToBatch(batch: Batch, quantity: number): Batch {

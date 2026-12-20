@@ -48,5 +48,8 @@ service cloud.firestore {
     match /mortality/{entryId} {
       allow read, create, update, delete: if isAdmin();
     }
+    match /sales/{saleId} {
+      allow read, create, update, delete: if isAdmin();
+    }
   }
 }
