@@ -6,9 +6,15 @@ service firebase.storage {
       return signedIn()
         && firestore.exists(/databases/(default)/documents/admins/$(request.auth.uid));
     }
-    // Recursive read/list enables Admins to enumerate receipts/{uid}/ during a reset.
+    function isApprovedWorker() {
+      return signedIn()
+        && firestore.exists(/databases/(default)/documents/users/$(request.auth.uid))
+        && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.status == 'approved';
+    }
+    // Admins can enumerate receipts during resets; approved Workers may view them read-only.
     match /receipts/{allPaths=**} {
-      allow read, delete: if isAdmin();
+      allow read: if isAdmin() || isApprovedWorker();
+      allow delete: if isAdmin();
     }
     match /receipts/{userId}/{fileName} {
       allow create, update: if isAdmin() && request.auth.uid == userId

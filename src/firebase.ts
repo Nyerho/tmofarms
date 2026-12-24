@@ -1,12 +1,13 @@
 import { initializeApp, getApps } from 'firebase/app';
 import { getAnalytics, isSupported } from 'firebase/analytics';
-import { EmailAuthProvider, getAuth, onAuthStateChanged, reauthenticateWithCredential, signInWithEmailAndPassword, signOut } from 'firebase/auth';
-import { collection, doc, getDoc, getDocs, getFirestore, limit, query, runTransaction, setDoc, where, writeBatch } from 'firebase/firestore';
+import { createUserWithEmailAndPassword, deleteUser, EmailAuthProvider, getAuth, onAuthStateChanged, reauthenticateWithCredential, signInWithEmailAndPassword, signOut } from 'firebase/auth';
+import { collection, doc, getDoc, getDocs, getFirestore, limit, onSnapshot, query, runTransaction, setDoc, updateDoc, where, writeBatch } from 'firebase/firestore';
 import { deleteObject, getDownloadURL, getStorage, listAll, ref, uploadBytes, type StorageReference } from 'firebase/storage';
-import type { Batch, Expense, FarmSnapshot, FarmUser, InventoryItem, LabourLog, MortalityLog, Sale, Usage } from './data';
+import type { Batch, Expense, FarmSnapshot, FarmUser, InventoryItem, LabourLog, MortalityLog, Sale, Usage, WorkerAccount, WorkerStatus } from './data';
 import { emptySnapshot, newId } from './data';
 import { applyMortalityToBatch, inventoryIdFor } from './farmLogic';
 import { createClearPasswordRecord, verifyClearPasswordRecord } from './clearPasswordCrypto';
+import { hasApprovedWorkerAccess } from './workerAccess';
 
 const env = import.meta.env;
 const config = {
@@ -29,6 +30,8 @@ if (app && config.measurementId && typeof window !== 'undefined') {
 export const auth = app ? getAuth(app) : null;
 export const db = app ? getFirestore(app) : null;
 export const storage = app ? getStorage(app) : null;
+let workerRegistrationInProgress = false;
+let workerProfileUnsubscribe: (() => void) | null = null;
 
 const adminUser = (email: string, uid: string, profile: Record<string, unknown>): FarmUser => ({
   email,
@@ -41,32 +44,122 @@ const adminUser = (email: string, uid: string, profile: Record<string, unknown>)
   uid,
 });
 
+const workerUser = (email: string, uid: string, profile: Record<string, unknown>): FarmUser => ({
+  email,
+  name: typeof profile.name === 'string' && profile.name.trim() ? profile.name.trim() : email.split('@')[0],
+  role: 'Worker',
+  uid,
+});
+
+const resolveFarmUser = async (uid: string, email: string): Promise<FarmUser> => {
+  if (!db) throw new Error('Firebase is not configured yet.');
+  const adminProfile = await getDoc(doc(db, 'admins', uid));
+  if (adminProfile.exists()) return adminUser(email, uid, adminProfile.data());
+  const workerProfile = await getDoc(doc(db, 'users', uid));
+  if (!workerProfile.exists()) {
+    throw new Error('No farm profile was found for this account. Ask an administrator to configure your access or register as a worker.');
+  }
+  const profile = workerProfile.data();
+  if (profile.status === 'pending') throw new Error('Your Worker account is pending Admin approval. You can sign in after an Admin approves your account.');
+  if (!hasApprovedWorkerAccess(profile.status)) throw new Error('Your Worker account is not approved. Contact a farm Admin.');
+  return workerUser(email, uid, profile);
+};
+
 export const loginWithFirebase = async (email: string, password: string): Promise<FarmUser> => {
   if (!auth || !db) throw new Error('Firebase is not configured yet.');
   const credential = await signInWithEmailAndPassword(auth, email, password);
-  const profile = await getDoc(doc(db, 'admins', credential.user.uid));
-  if (!profile.exists()) {
+  try {
+    return await resolveFarmUser(credential.user.uid, credential.user.email ?? email);
+  } catch (error) {
     await signOut(auth).catch(() => undefined);
-    throw new Error('No admin profile was found for your signed-in account. Add a Firestore document in the admins collection whose ID matches this account’s Firebase Auth UID.');
+    throw error;
   }
-  return adminUser(credential.user.email ?? email, credential.user.uid, profile.data());
 };
 export const logoutFirebase = async () => { if (auth) await signOut(auth); };
 export const subscribeAuth = (callback: (user: FarmUser | null) => void) => auth ? onAuthStateChanged(auth, async (user) => {
-  if (!user) { callback(null); return; }
+  if (workerRegistrationInProgress) { callback(null); return; }
+  if (!user) {
+    workerProfileUnsubscribe?.();
+    workerProfileUnsubscribe = null;
+    callback(null);
+    return;
+  }
   try {
-    const profile = await getDoc(doc(db!, 'admins', user.uid));
-    if (!profile.exists()) {
-      await signOut(auth!).catch(() => undefined);
-      callback(null);
-      return;
+    const farmUser = await resolveFarmUser(user.uid, user.email ?? '');
+    if (auth?.currentUser?.uid !== user.uid) return;
+    workerProfileUnsubscribe?.();
+    workerProfileUnsubscribe = null;
+    if (farmUser.role === 'Worker' && db) {
+      workerProfileUnsubscribe = onSnapshot(doc(db, 'users', user.uid), (profile) => {
+        if (auth?.currentUser?.uid !== user.uid) return;
+        if (!profile.exists() || !hasApprovedWorkerAccess(profile.data().status)) {
+          workerProfileUnsubscribe?.();
+          workerProfileUnsubscribe = null;
+          callback(null);
+          void signOut(auth!).catch(() => undefined);
+        }
+      }, () => {
+        if (auth?.currentUser?.uid !== user.uid) return;
+        callback(null);
+        void signOut(auth!).catch(() => undefined);
+      });
     }
-    callback(adminUser(user.email ?? '', user.uid, profile.data()));
+    callback(farmUser);
   } catch {
     await signOut(auth!).catch(() => undefined);
     callback(null);
   }
 }) : () => undefined;
+
+export const registerWorkerWithFirebase = async (name: string, email: string, password: string): Promise<void> => {
+  if (!auth || !db) throw new Error('Firebase is not configured yet.');
+  workerRegistrationInProgress = true;
+  let credential: Awaited<ReturnType<typeof createUserWithEmailAndPassword>> | undefined;
+  let profileCreated = false;
+  try {
+    credential = await createUserWithEmailAndPassword(auth, email.trim(), password);
+    await setDoc(doc(db, 'users', credential.user.uid), {
+      name: name.trim(), email: credential.user.email ?? email.trim(), status: 'pending', createdAt: new Date().toISOString(),
+    });
+    profileCreated = true;
+    await signOut(auth).catch(() => undefined);
+  } catch (error) {
+    if (credential && !profileCreated) await deleteUser(credential.user).catch(() => undefined);
+    await signOut(auth).catch(() => undefined);
+    throw error;
+  } finally {
+    workerRegistrationInProgress = false;
+  }
+};
+
+const requireAdminSession = async () => {
+  if (!auth?.currentUser || !db) throw new Error('Sign in as an Admin to manage worker access.');
+  const profile = await getDoc(doc(db, 'admins', auth.currentUser.uid));
+  if (!profile.exists()) throw new Error('Only Admins can manage worker access.');
+  return auth.currentUser.uid;
+};
+
+export const loadCloudWorkers = async (): Promise<WorkerAccount[]> => {
+  await requireAdminSession();
+  if (!db) return [];
+  const snapshot = await getDocs(collection(db, 'users'));
+  return snapshot.docs.map((item) => {
+    const profile = item.data();
+    return {
+      uid: item.id,
+      email: typeof profile.email === 'string' ? profile.email : '',
+      name: typeof profile.name === 'string' ? profile.name : 'Worker',
+      status: profile.status === 'approved' || profile.status === 'disabled' ? profile.status : 'pending',
+      createdAt: typeof profile.createdAt === 'string' ? profile.createdAt : '',
+    };
+  }).sort((a, b) => a.name.localeCompare(b.name));
+};
+
+export const setCloudWorkerStatus = async (uid: string, status: WorkerStatus): Promise<void> => {
+  await requireAdminSession();
+  if (!db) throw new Error('Firebase is not configured yet.');
+  await updateDoc(doc(db, 'users', uid), { status, updatedAt: new Date().toISOString() });
+};
 
 export const loadCloudSnapshot = async (): Promise<FarmSnapshot> => {
   if (!db) return emptySnapshot();

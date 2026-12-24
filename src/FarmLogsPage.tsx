@@ -14,11 +14,12 @@ interface Props {
   mortality: MortalityLog[];
   onAddLabour: (entry: LabourDraft) => Promise<void>;
   onAddMortality: (entry: MortalityDraft) => Promise<void>;
+  readOnly?: boolean;
 }
 
 const sortedNewest = <T extends { date: string }>(rows: T[]) => [...rows].sort((a, b) => b.date.localeCompare(a.date));
 
-export default function FarmLogsPage({ batches, labour, mortality, onAddLabour, onAddMortality }: Props) {
+export default function FarmLogsPage({ batches, labour, mortality, onAddLabour, onAddMortality, readOnly = false }: Props) {
   const [tab, setTab] = useState<LogTab>('Labour');
   const [showForm, setShowForm] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -107,7 +108,7 @@ export default function FarmLogsPage({ batches, labour, mortality, onAddLabour, 
   return <>
     <div className="page-heading">
       <div><span className="eyebrow"><span className="heading-dot" />FLOCK RECORDS</span><h1>Farm logs</h1><p>Record daily labour and keep a clear, up-to-date count of flock losses.</p></div>
-      <div className="heading-action"><button className="btn btn-primary" onClick={() => openForm(tab)}><Plus size={17} />{tab === 'Labour' ? 'Add labour entry' : 'Record mortality'}</button></div>
+      {!readOnly && <div className="heading-action"><button className="btn btn-primary" onClick={() => openForm(tab)}><Plus size={17} />{tab === 'Labour' ? 'Add labour entry' : 'Record mortality'}</button></div>}
     </div>
 
     <div className="farm-log-summary">
@@ -124,7 +125,7 @@ export default function FarmLogsPage({ batches, labour, mortality, onAddLabour, 
         <span className="farm-log-record-count">{tab === 'Labour' ? labour.length : mortality.length} records</span>
       </div>
 
-      {showForm && tab === 'Labour' && <form className="farm-log-form" onSubmit={submitLabour}>
+      {!readOnly && showForm && tab === 'Labour' && <form className="farm-log-form" onSubmit={submitLabour}>
         <div className="farm-log-form-heading"><div><span className="eyebrow">WORK RECORD</span><h3>New labour entry</h3></div><button type="button" className="icon-btn" aria-label="Close form" onClick={() => setShowForm(false)}><X size={17} /></button></div>
         <div className="form-grid">
           <label>Worker or crew<input name="workerName" required maxLength={100} placeholder="e.g. Morning team" /></label>
@@ -138,7 +139,7 @@ export default function FarmLogsPage({ batches, labour, mortality, onAddLabour, 
         <div className="farm-log-form-actions"><button type="button" className="btn btn-quiet" onClick={() => setShowForm(false)}>Cancel</button><button type="submit" className="btn btn-primary" disabled={saving}>{saving ? 'Saving…' : 'Save labour entry'}<ChevronRight size={16} /></button></div>
       </form>}
 
-      {showForm && tab === 'Mortality' && <form className="farm-log-form" onSubmit={submitMortality}>
+      {!readOnly && showForm && tab === 'Mortality' && <form className="farm-log-form" onSubmit={submitMortality}>
         <div className="farm-log-form-heading"><div><span className="eyebrow">FLOCK HEALTH</span><h3>Record chicken mortality</h3></div><button type="button" className="icon-btn" aria-label="Close form" onClick={() => setShowForm(false)}><X size={17} /></button></div>
         <div className="form-grid">
           <label className="span-two">Active batch<select name="batchId" defaultValue={initialBatchId('Mortality')} required disabled={!activeBatches.length}><option value="">{activeBatches.length ? 'Choose a batch' : 'Create an active batch first'}</option>{activeBatches.map((batch) => <option key={batch.id} value={batch.id}>{batch.batchName} · {remainingBirds(batch).toLocaleString()} birds remaining</option>)}</select></label>
@@ -159,7 +160,7 @@ export default function FarmLogsPage({ batches, labour, mortality, onAddLabour, 
       </tbody></table></div> : <div className="table-scroll farm-log-table-wrap"><table className="data-table"><thead><tr><th>Date</th><th>Batch</th><th>Birds lost</th><th>Cause</th><th>Notes</th></tr></thead><tbody>
         {sortedMortality.length ? sortedMortality.map((row) => <tr key={row.id}><td className="muted-cell">{shortDate(row.date)}</td><td><span className="batch-tag">{batchName(row.batchId)}</span></td><td><strong className="mortality-number">{Number(row.quantity).toLocaleString()}</strong></td><td>{row.cause}</td><td className="muted-cell">{row.note || '—'}</td></tr>) : <tr><td colSpan={5}><div className="table-empty"><Activity size={20} /><span>No mortality records yet.</span></div></td></tr>}
       </tbody></table></div>}
-      <div className="farm-log-footer"><CalendarDays size={14} /> Records are saved to the farm’s Firebase database and available to its authorized admins.</div>
+      <div className="farm-log-footer"><CalendarDays size={14} /> Records are saved to the farm’s Firebase database and visible to authorized Admins and approved Workers.</div>
     </section>
   </>;
 }

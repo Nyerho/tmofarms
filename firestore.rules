@@ -2,16 +2,45 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() { return request.auth != null; }
-    function profilePath(uid) { return /databases/$(database)/documents/admins/$(uid); }
+    function adminPath(uid) { return /databases/$(database)/documents/admins/$(uid); }
+    function workerPath(uid) { return /databases/$(database)/documents/users/$(uid); }
     function isAdmin() {
-      return signedIn() && exists(profilePath(request.auth.uid));
+      return signedIn() && exists(adminPath(request.auth.uid));
     }
+    function isApprovedWorker() {
+      return signedIn()
+        && exists(workerPath(request.auth.uid))
+        && get(workerPath(request.auth.uid)).data.status == 'approved';
+    }
+    function canReadFarmData() { return isAdmin() || isApprovedWorker(); }
 
     match /admins/{adminId} {
       allow read: if signedIn() && request.auth.uid == adminId;
       // Provision admins in the Firebase Console or with a trusted Admin SDK tool.
       allow write: if false;
     }
+
+    match /users/{workerId} {
+      // Workers can inspect only their own profile; Admins can manage all worker profiles.
+      allow read: if isAdmin() || (signedIn() && request.auth.uid == workerId);
+      // Self-registration can create only a pending worker profile for the signed-in email.
+      allow create: if signedIn()
+        && request.auth.uid == workerId
+        && request.resource.data.keys().hasAll(['name', 'email', 'status', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['name', 'email', 'status', 'createdAt'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.status == 'pending'
+        && request.resource.data.createdAt is string;
+      // Only an Admin can change a worker's access status.
+      allow update: if isAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && request.resource.data.status in ['pending', 'approved', 'disabled']
+        && (!('updatedAt' in request.resource.data) || request.resource.data.updatedAt is string);
+      allow delete: if isAdmin();
+    }
+
     match /adminSettings/{settingId} {
       allow read: if isAdmin() && settingId == 'clearDataPassword';
       allow create, update: if isAdmin()
@@ -25,31 +54,35 @@ service cloud.firestore {
         && request.resource.data.updatedAt is string;
       allow delete: if false;
     }
+
     match /expenses/{expenseId} {
-      allow read, create, update: if isAdmin();
-      allow delete: if isAdmin();
+      allow read: if canReadFarmData();
+      allow create, update, delete: if isAdmin();
     }
     match /inventory/{itemId} {
-      allow read: if isAdmin();
+      allow read: if canReadFarmData();
       allow create, update: if isAdmin() && request.resource.data.currentStock >= 0;
       allow delete: if isAdmin();
     }
     match /batches/{batchId} {
-      allow read, create, update: if isAdmin();
-      allow delete: if isAdmin();
+      allow read: if canReadFarmData();
+      allow create, update, delete: if isAdmin();
     }
     match /usage/{usageId} {
-      allow read, create, update: if isAdmin();
-      allow delete: if isAdmin();
+      allow read: if canReadFarmData();
+      allow create, update, delete: if isAdmin();
     }
     match /labour/{entryId} {
-      allow read, create, update, delete: if isAdmin();
+      allow read: if canReadFarmData();
+      allow create, update, delete: if isAdmin();
     }
     match /mortality/{entryId} {
-      allow read, create, update, delete: if isAdmin();
+      allow read: if canReadFarmData();
+      allow create, update, delete: if isAdmin();
     }
     match /sales/{saleId} {
-      allow read, create, update, delete: if isAdmin();
+      allow read: if canReadFarmData();
+      allow create, update, delete: if isAdmin();
     }
   }
 }

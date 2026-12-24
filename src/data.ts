@@ -87,7 +87,16 @@ export interface FarmSnapshot {
   mortality: MortalityLog[];
   sales: Sale[];
 }
-export type FarmUser = { email: string; name: string; role: 'Admin'; uid?: string };
+export type FarmRole = 'Admin' | 'Worker';
+export type WorkerStatus = 'pending' | 'approved' | 'disabled';
+export type FarmUser = { email: string; name: string; role: FarmRole; uid?: string };
+export interface WorkerAccount {
+  uid: string;
+  email: string;
+  name: string;
+  status: WorkerStatus;
+  createdAt: string;
+}
 export const CATEGORIES: ExpenseCategory[] = ['Feed', 'Drugs/Vaccines', 'Day-Old Chicks', 'Equipment', 'Labour', 'External Heat Source', 'Farm Space Rent', 'Others'];
 export const UNITS: Unit[] = ['bags', 'kg', 'pcs', 'litres', 'crates'];
 export const todayISO = () => new Date().toISOString().slice(0, 10);
