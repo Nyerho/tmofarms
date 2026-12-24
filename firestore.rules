@@ -7,12 +7,12 @@ service cloud.firestore {
     function isAdmin() {
       return signedIn() && exists(adminPath(request.auth.uid));
     }
-    function isApprovedWorker() {
+    function isActiveWorker() {
       return signedIn()
         && exists(workerPath(request.auth.uid))
-        && get(workerPath(request.auth.uid)).data.status == 'approved';
+        && get(workerPath(request.auth.uid)).data.status in ['approved', 'pending'];
     }
-    function canReadFarmData() { return isAdmin() || isApprovedWorker(); }
+    function canReadFarmData() { return isAdmin() || isActiveWorker(); }
 
     match /admins/{adminId} {
       allow read: if signedIn() && request.auth.uid == adminId;
@@ -23,7 +23,7 @@ service cloud.firestore {
     match /users/{workerId} {
       // Workers can inspect only their own profile; Admins can manage all worker profiles.
       allow read: if isAdmin() || (signedIn() && request.auth.uid == workerId);
-      // Self-registration can create only a pending worker profile for the signed-in email.
+      // Workers can self-register directly into active read-only dashboard access.
       allow create: if signedIn()
         && request.auth.uid == workerId
         && request.resource.data.keys().hasAll(['name', 'email', 'status', 'createdAt'])
@@ -31,7 +31,7 @@ service cloud.firestore {
         && request.resource.data.name is string
         && request.resource.data.name.size() > 0
         && request.resource.data.email == request.auth.token.email
-        && request.resource.data.status == 'pending'
+        && request.resource.data.status == 'approved'
         && request.resource.data.createdAt is string;
       // Only an Admin can change a worker's access status.
       allow update: if isAdmin()

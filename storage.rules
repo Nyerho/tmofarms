@@ -6,14 +6,14 @@ service firebase.storage {
       return signedIn()
         && firestore.exists(/databases/(default)/documents/admins/$(request.auth.uid));
     }
-    function isApprovedWorker() {
+    function isActiveWorker() {
       return signedIn()
         && firestore.exists(/databases/(default)/documents/users/$(request.auth.uid))
-        && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.status == 'approved';
+        && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.status in ['approved', 'pending'];
     }
-    // Admins can enumerate receipts during resets; approved Workers may view them read-only.
+    // Admins can enumerate receipts during resets; active Workers may view them read-only.
     match /receipts/{allPaths=**} {
-      allow read: if isAdmin() || isApprovedWorker();
+      allow read: if isAdmin() || isActiveWorker();
       allow delete: if isAdmin();
     }
     match /receipts/{userId}/{fileName} {

@@ -7,7 +7,7 @@ import type { Batch, Expense, FarmSnapshot, FarmUser, InventoryItem, LabourLog, 
 import { emptySnapshot, newId } from './data';
 import { applyMortalityToBatch, inventoryIdFor } from './farmLogic';
 import { createClearPasswordRecord, verifyClearPasswordRecord } from './clearPasswordCrypto';
-import { hasApprovedWorkerAccess } from './workerAccess';
+import { hasWorkerAccess } from './workerAccess';
 
 const env = import.meta.env;
 const config = {
@@ -57,11 +57,14 @@ const resolveFarmUser = async (uid: string, email: string): Promise<FarmUser> =>
   if (adminProfile.exists()) return adminUser(email, uid, adminProfile.data());
   const workerProfile = await getDoc(doc(db, 'users', uid));
   if (!workerProfile.exists()) {
-    throw new Error('No farm profile was found for this account. Ask an administrator to configure your access or register as a worker.');
+    // Public worker registration is open: repair a missing profile as an active worker.
+    const name = email.split('@')[0] || 'Worker';
+    const profile = { name, email, status: 'approved', createdAt: new Date().toISOString() };
+    await setDoc(doc(db, 'users', uid), profile);
+    return workerUser(email, uid, profile);
   }
   const profile = workerProfile.data();
-  if (profile.status === 'pending') throw new Error('Your Worker account is pending Admin approval. You can sign in after an Admin approves your account.');
-  if (!hasApprovedWorkerAccess(profile.status)) throw new Error('Your Worker account is not approved. Contact a farm Admin.');
+  if (!hasWorkerAccess(profile.status)) throw new Error('Your Worker account access is disabled. Contact a farm Admin.');
   return workerUser(email, uid, profile);
 };
 
@@ -92,7 +95,7 @@ export const subscribeAuth = (callback: (user: FarmUser | null) => void) => auth
     if (farmUser.role === 'Worker' && db) {
       workerProfileUnsubscribe = onSnapshot(doc(db, 'users', user.uid), (profile) => {
         if (auth?.currentUser?.uid !== user.uid) return;
-        if (!profile.exists() || !hasApprovedWorkerAccess(profile.data().status)) {
+        if (!profile.exists() || !hasWorkerAccess(profile.data().status)) {
           workerProfileUnsubscribe?.();
           workerProfileUnsubscribe = null;
           callback(null);
@@ -111,7 +114,7 @@ export const subscribeAuth = (callback: (user: FarmUser | null) => void) => auth
   }
 }) : () => undefined;
 
-export const registerWorkerWithFirebase = async (name: string, email: string, password: string): Promise<void> => {
+export const registerWorkerWithFirebase = async (name: string, email: string, password: string): Promise<FarmUser> => {
   if (!auth || !db) throw new Error('Firebase is not configured yet.');
   workerRegistrationInProgress = true;
   let credential: Awaited<ReturnType<typeof createUserWithEmailAndPassword>> | undefined;
@@ -119,10 +122,10 @@ export const registerWorkerWithFirebase = async (name: string, email: string, pa
   try {
     credential = await createUserWithEmailAndPassword(auth, email.trim(), password);
     await setDoc(doc(db, 'users', credential.user.uid), {
-      name: name.trim(), email: credential.user.email ?? email.trim(), status: 'pending', createdAt: new Date().toISOString(),
+      name: name.trim(), email: credential.user.email ?? email.trim(), status: 'approved', createdAt: new Date().toISOString(),
     });
     profileCreated = true;
-    await signOut(auth).catch(() => undefined);
+    return workerUser(credential.user.email ?? email.trim(), credential.user.uid, { name: name.trim() });
   } catch (error) {
     if (credential && !profileCreated) await deleteUser(credential.user).catch(() => undefined);
     await signOut(auth).catch(() => undefined);
@@ -223,6 +226,17 @@ export const createCloudUsage = async (usage: Usage, uid?: string): Promise<void
 export const createCloudBatch = async (batch: FarmSnapshot['batches'][number]) => {
   if (!db) throw new Error('Firebase is not configured; this record was not saved.');
   await setDoc(doc(db, 'batches', batch.id), batch);
+};
+export const updateCloudBatch = async (batch: FarmSnapshot['batches'][number]) => {
+  if (!db) throw new Error('Firebase is not configured; this record was not saved.');
+  await updateDoc(doc(db, 'batches', batch.id), {
+    batchName: batch.batchName,
+    type: batch.type,
+    totalChicks: batch.totalChicks,
+    startDate: batch.startDate,
+    status: batch.status,
+    notes: batch.notes,
+  });
 };
 export const createCloudLabour = async (entry: LabourLog) => {
   if (!db) throw new Error('Firebase is not configured; this record was not saved.');
